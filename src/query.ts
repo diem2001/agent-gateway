@@ -2,7 +2,7 @@ import { Router, type Request, type Response } from "express";
 import { log, logDebug } from "./logging.js";
 import { createCacheEntry, getCacheEntry, markDone, type StreamEvent } from "./event-cache.js";
 import { runQueryWithRetry } from "./retry.js";
-import { admitSession, getSession, updateSessionSdkId } from "./sessions.js";
+import { admitSession, getSession, recordSessionCost, updateSessionSdkId } from "./sessions.js";
 import { tryLockConversation, type ConversationLock } from "./sandbox.js";
 import {
   RunFailure,
@@ -320,7 +320,11 @@ queryRouter.post("/v1/query", async (req: Request, res: Response) => {
     const usage = result?.usage || {};
     const inputTokens: number = usage.input_tokens || 0;
     const outputTokens: number = usage.output_tokens || 0;
-    const costUsd: number = result?.total_cost_usd || 0;
+    // `total_cost_usd` is the running total of a resumed SDK session; `costUsd` reports this turn's cost only.
+    const sessionCostUsd: number = result?.total_cost_usd || 0;
+    const costUsd: number = conversationId
+      ? recordSessionCost(conversationId, sdkResultSessionId, sessionCostUsd, caller.label)
+      : sessionCostUsd;
 
     let contextWindow = 200000;
     let cacheReadTokens = 0;
@@ -339,12 +343,12 @@ queryRouter.post("/v1/query", async (req: Request, res: Response) => {
     const resolvedSessionId: string = result?.sessionId || sessionId || "";
 
     emit({
-      type: "done", inputTokens, outputTokens, costUsd,
+      type: "done", inputTokens, outputTokens, costUsd, sessionCostUsd,
       sessionId: resolvedSessionId,
       context: { usedTokens, contextWindow, percentUsed: Math.round((usedTokens / contextWindow) * 1000) / 10, cacheReadTokens, cacheCreationTokens },
     });
 
-    log("query", `Completed queryId=${queryId} tokens=${inputTokens}+${outputTokens} cost=$${costUsd} duration=${Date.now() - startTime}ms`);
+    log("query", `Completed queryId=${queryId} tokens=${inputTokens}+${outputTokens} cost=$${costUsd} sessionCost=$${sessionCostUsd} duration=${Date.now() - startTime}ms`);
   } catch (err) {
     releaseConversation();
     emitError(err);

@@ -35,6 +35,11 @@ export interface Session {
    * is then a tombstone that keeps the folder reference, blocks every query and is erased by the gateway itself.
    */
   erasePendingSince?: number;
+  /**
+   * The session cost the runtime last reported, with the SDK session it belongs to. A resumed runtime restores its cost
+   * state from the conversation, so its `total_cost_usd` is the running total of the whole SDK session, not one turn.
+   */
+  sdkCost?: { sdkSessionId: string; totalUsd: number };
 }
 
 /** What stays of an erased conversation: when it happened, nothing else (no folder name, no content). */
@@ -421,6 +426,25 @@ export function updateSessionSdkId(clientId: string, sdkSessionId: string, label
     persistSessions();
     log("sessions", `Updated SDK sessionId for ${logId(clientId)}: ${sdkSessionId}`);
   }
+}
+
+/**
+ * The cost of one turn from the session total the runtime reported (`total_cost_usd`). The runtime restores its cost
+ * state on resume, so a resumed turn reports the running total of the SDK session; the turn cost is the difference to
+ * the total stored for the same SDK session. The full value counts when there is no stored total, the SDK session
+ * changed, or the total went down (the runtime started over). Stores the reported total as the new baseline.
+ */
+export function recordSessionCost(clientId: string, sdkSessionId: string | undefined, reportedTotalUsd: number, label?: string): number {
+  const reported = Number.isFinite(reportedTotalUsd) && reportedTotalUsd > 0 ? reportedTotalUsd : 0;
+  const existing = label !== undefined ? labelEntry(label, clientId) : sessions.get(clientId);
+  if (!existing || !sdkSessionId) return reported;
+  const previous = existing.sdkCost?.sdkSessionId === sdkSessionId ? existing.sdkCost.totalUsd : undefined;
+  const turnCost = previous !== undefined && reported >= previous ? reported - previous : reported;
+  if (previous !== reported) {
+    existing.sdkCost = { sdkSessionId, totalUsd: reported };
+    persistSessions();
+  }
+  return turnCost;
 }
 
 /** Conversations that can be used or listed: tombstones (erasure pending) are not counted. */

@@ -318,7 +318,7 @@ curl -s http://localhost:3001/health | jq .persistence</code></pre>
 {"seq":1,"type":"tool_use","toolName":"Bash","toolUseId":"tu_abc","input":"df -h","startedAt":1711461600000,"parentToolUseId":null}
 {"seq":2,"type":"tool_result","toolName":"Bash","toolUseId":"tu_abc","output":"/dev/sda1  50G  35G  15G  70% /","durationMs":245}
 {"seq":3,"type":"text","content":"The disk is at 70% usage."}
-{"seq":4,"type":"done","inputTokens":1250,"outputTokens":340,"costUsd":0.0087,"sessionId":"abc-123","context":{"usedTokens":1590,"contextWindow":200000,"percentUsed":0.8,"cacheReadTokens":0,"cacheCreationTokens":0}}</code></pre>
+{"seq":4,"type":"done","inputTokens":1250,"outputTokens":340,"costUsd":0.0087,"sessionCostUsd":0.0087,"sessionId":"abc-123","context":{"usedTokens":1590,"contextWindow":200000,"percentUsed":0.8,"cacheReadTokens":0,"cacheCreationTokens":0}}</code></pre>
 
     <h3>Example</h3>
 <pre><code>curl -N -X POST http://localhost:3001/v1/query \
@@ -1602,12 +1602,14 @@ X-Webhook-Context: {"user_id":null,"conversation_id":null,"session_id":"session-
   <div class="event-card">
     <h4>done</h4>
     <p>Query completed successfully. Includes token usage, cost, and context window statistics. Always the last event on success; a failed query never emits it.</p>
+    <p><code>costUsd</code> is the cost of <strong>this turn only</strong>; summing it over a conversation gives the conversation's cost. <code>sessionCostUsd</code> is the total the runtime reported: a resumed runtime restores its cost state, so for a continued conversation this is the running total of its SDK session. The gateway stores the last total per conversation (in <code>sessions.json</code>, so it survives a restart) and reports the difference; a new SDK session or a lower total counts in full. A request without a conversation (<code>useSession: false</code>) reports the same value in both fields.</p>
 <pre><code>{
   "seq": 7,
   "type": "done",
   "inputTokens": 1250,
   "outputTokens": 340,
   "costUsd": 0.0087,
+  "sessionCostUsd": 0.0421,
   "sessionId": "abc-123-def",
   "context": {
     "usedTokens": 1590,
