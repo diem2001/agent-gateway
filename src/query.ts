@@ -3,6 +3,7 @@ import { log, logDebug } from "./logging.js";
 import { createCacheEntry, getCacheEntry, markDone, type StreamEvent } from "./event-cache.js";
 import { runQueryWithRetry } from "./retry.js";
 import { admitSession, getSession, recordSessionCost, updateSessionSdkId } from "./sessions.js";
+import { DEFAULT_MODEL } from "./models.js";
 import { tryLockConversation, type ConversationLock } from "./sandbox.js";
 import {
   RunFailure,
@@ -271,7 +272,7 @@ queryRouter.post("/v1/query", async (req: Request, res: Response) => {
     let isResume = false;
     let sandboxDirId: string | undefined;
     if (effectiveSessionId) {
-      const resolved = getSession(effectiveSessionId, systemPrompt || "", model || "claude-sonnet-4-20250514", true, caller);
+      const resolved = getSession(effectiveSessionId, systemPrompt || "", model || DEFAULT_MODEL, true, caller);
       sandboxDirId = resolved.sandboxDirId;
       // A conversation created just now gets its lock here (no other request can have seen its home name yet).
       if (!conversationLock && sandboxDirId) conversationLock = tryLockConversation(sandboxDirId);

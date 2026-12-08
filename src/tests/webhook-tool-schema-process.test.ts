@@ -247,7 +247,7 @@ async function runQuery(gateway: SpawnedGateway): Promise<{ status: number; even
   let text = "";
   await new Promise<void>((resolve, reject) => {
     const payload = Buffer.from(
-      JSON.stringify({ queryId: `q-${randomBytes(4).toString("hex")}`, prompt: "Run the scripted tool calls.", model: "claude-sonnet-4-5", useSession: false }),
+      JSON.stringify({ queryId: `q-${randomBytes(4).toString("hex")}`, prompt: "Run the scripted tool calls.", model: "claude-sonnet-5-5", useSession: false }),
     );
     const req = http.request(
       {

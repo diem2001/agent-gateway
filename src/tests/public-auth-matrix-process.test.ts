@@ -99,7 +99,7 @@ describe("public authentication on every protected route (9 rows; the query row 
       // "An agent query that invokes no tool": it is granted none (an enforced empty set), so the registered server is
       // not attached and the MCP double sees nothing; "0 upstream requests" holds only while the server is not attached. A run that does attach a server contacts it for the handshake and
       // the tool list at start; that case is the next describe block.
-      const res = await call(f.gateway.port, key, "POST", "/v1/query", { queryId: `q-${Date.now()}`, prompt: PROMPT, model: "claude-sonnet-4-5", useSession: false, enforcedTools: [] });
+      const res = await call(f.gateway.port, key, "POST", "/v1/query", { queryId: `q-${Date.now()}`, prompt: PROMPT, model: "claude-sonnet-5-5", useSession: false, enforcedTools: [] });
       status = res.status;
       text = res.text;
     } else if (operation === "direct") {
@@ -130,7 +130,7 @@ describe("public authentication on every protected route (9 rows; the query row 
 describe("a query that attaches the registered server and invokes no tool", () => {
   it("contacts it only for the handshake and the tool list, never for a tool call, and the credential stays on the trusted side", async () => {
     const f = await fixture();
-    const res = await call(f.gateway.port, GATEWAY_API_KEY, "POST", "/v1/query", { queryId: `q-${Date.now()}`, prompt: PROMPT, model: "claude-sonnet-4-5", useSession: false });
+    const res = await call(f.gateway.port, GATEWAY_API_KEY, "POST", "/v1/query", { queryId: `q-${Date.now()}`, prompt: PROMPT, model: "claude-sonnet-5-5", useSession: false });
     expect(res.text).toContain(FINAL_ANSWER);
     expect(agentRuns(f)).toBe(1);
     expect(f.mcp.toolCalls).toEqual([]);

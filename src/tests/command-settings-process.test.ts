@@ -163,7 +163,7 @@ interface Ndjson {
 }
 
 async function ask(r: Rig, label: string, body: Record<string, unknown>): Promise<Ndjson[]> {
-  const res = await send(r.gateway.port, keyOf(label), "POST", "/v1/query", { json: { queryId: `q-8106-${Date.now()}-${Math.floor(Math.random() * 1e6)}`, model: "claude-sonnet-4-5", useSession: true, ...body } });
+  const res = await send(r.gateway.port, keyOf(label), "POST", "/v1/query", { json: { queryId: `q-8106-${Date.now()}-${Math.floor(Math.random() * 1e6)}`, model: "claude-sonnet-5-5", useSession: true, ...body } });
   expect(res.status, "query status").toBe(200);
   return res.text
     .split("\n")
@@ -498,7 +498,7 @@ describe("a file saved or replaced while a run is open does not reach it (real r
 
 /** One query, timed to its first stream event (evidence only, never asserted). */
 function askTimed(r: Rig, label: string, body: Record<string, unknown>): Promise<{ events: Ndjson[]; firstEventMs: number }> {
-  const payload = Buffer.from(JSON.stringify({ queryId: `q-8126-${Date.now()}-${Math.floor(Math.random() * 1e6)}`, model: "claude-sonnet-4-5", useSession: true, ...body }), "utf8");
+  const payload = Buffer.from(JSON.stringify({ queryId: `q-8126-${Date.now()}-${Math.floor(Math.random() * 1e6)}`, model: "claude-sonnet-5-5", useSession: true, ...body }), "utf8");
   const started = Date.now();
   return new Promise((resolve, reject) => {
     let firstEventMs = -1;

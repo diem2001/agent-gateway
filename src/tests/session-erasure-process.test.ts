@@ -107,7 +107,7 @@ function parseEvents(text: string): Ndjson[] {
 
 /** POST /v1/query; `req` lets a test drop the connection (the gateway then stops the run). */
 function startQuery(port: number, key: string, body: Record<string, unknown>): { req: http.ClientRequest; result: Promise<{ status: number; events: Ndjson[] }> } {
-  const payload = Buffer.from(JSON.stringify({ model: "claude-sonnet-4-5", ...body }), "utf8");
+  const payload = Buffer.from(JSON.stringify({ model: "claude-sonnet-5-5", ...body }), "utf8");
   let request!: http.ClientRequest;
   const result = new Promise<{ status: number; events: Ndjson[] }>((resolve, reject) => {
     request = http.request(

@@ -1786,7 +1786,7 @@ interface Ndjson {
 }
 
 async function ask(c: Chain, extra: Record<string, unknown> = {}): Promise<{ events: Ndjson[]; status: number }> {
-  const res = await gatewayRequest(c.gateway.port, "POST", "/v1/query", { queryId: `q-7678-${Date.now()}`, prompt: GW_PROMPT, model: "claude-sonnet-4-5", useSession: false, ...extra });
+  const res = await gatewayRequest(c.gateway.port, "POST", "/v1/query", { queryId: `q-7678-${Date.now()}`, prompt: GW_PROMPT, model: "claude-sonnet-5-5", useSession: false, ...extra });
   return {
     status: res.status,
     events: res.text

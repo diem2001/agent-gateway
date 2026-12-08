@@ -76,7 +76,7 @@ async function observe(options: { chars: number; annotated: boolean; enforcedToo
   const res = await gatewayRequest(gateway.port, "POST", "/v1/query", {
     queryId: `q-8089-${Date.now()}`,
     prompt: PROMPT,
-    model: "claude-sonnet-4-5",
+    model: "claude-sonnet-5-5",
     useSession: false,
     user_id: "user-8089",
     conversation_id: "conv-8089",

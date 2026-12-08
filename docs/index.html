@@ -299,7 +299,7 @@ curl -s http://localhost:3001/health | jq .persistence</code></pre>
         <tr><td><code>content</code></td><td>ContentBlock[]</td><td>No*</td><td>Multimodal content array (text + images). Takes precedence over <code>prompt</code>. *Provide either <code>prompt</code> or <code>content</code>.</td></tr>
         <tr><td><code>sessionId</code></td><td>string</td><td>No</td><td>Session ID for conversation continuity</td></tr>
         <tr><td><code>systemPrompt</code></td><td>string</td><td>No</td><td>System prompt to configure agent behavior</td></tr>
-        <tr><td><code>model</code></td><td>string</td><td>No</td><td>Claude model to use (e.g., <code>claude-sonnet-4-20250514</code>)</td></tr>
+        <tr><td><code>model</code></td><td>string</td><td>No</td><td>Claude model to use (e.g., <code>claude-opus-5-5</code>); default <code>claude-sonnet-5-5</code> when omitted</td></tr>
         <tr><td><code>allowedTools</code></td><td>string[]</td><td>No</td><td>Narrows the run's trusted tool grant to these names and <code>mcp__&lt;server&gt;__*</code> patterns (default: the policy grant). <code>[]</code> means no tool at all. A non-array or an entry that is not a non-empty string is <code>400 allowedTools must be an array of tool names</code>. Cannot be combined with <code>enforcedTools</code>. See <a href="#tool-mediation">Tool Mediation</a></td></tr>
         <tr><td><code>enforcedTools</code></td><td>string[]</td><td>No</td><td>The exact tools the run may call, as the SDK names them (<code>Bash</code>, <code>mcp__&lt;server&gt;__&lt;tool&gt;</code>; registered webhook tools are <code>mcp__agent-gateway-tools__&lt;name&gt;</code>). Every other tool is refused; the stream starts with a <code>tool_policy</code> event. The policy for the caller's label still applies (the grant is the intersection). See below</td></tr>
         <tr><td><code>useSession</code></td><td>boolean</td><td>No</td><td>Set to <code>false</code> to skip session management</td></tr>
@@ -462,7 +462,7 @@ curl -N "http://localhost:3001/v1/query/q-001/events?after=5" \
   "sessions": [
     {
       "id": "session-1",
-      "model": "claude-sonnet-4-20250514",
+      "model": "claude-sonnet-5-5",
       "lastUsed": 1711461600000
     }
   ],
@@ -1148,7 +1148,7 @@ This server manages web infrastructure.'
 curl -X PUT http://localhost:3001/v1/agents/config.json \
   -H "Authorization: Bearer sk-gw-abc123" \
   -H "Content-Type: application/json" \
-  -d '{"name": "server-admin", "model": "claude-sonnet-4-20250514"}'</code></pre>
+  -d '{"name": "server-admin", "model": "claude-sonnet-5-5"}'</code></pre>
   </div>
 
   <div class="endpoint-section">

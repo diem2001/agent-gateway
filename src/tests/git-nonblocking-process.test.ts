@@ -85,7 +85,7 @@ function startQueryStream(gateway: SpawnedGateway): StreamRecorder {
   const firstText = new Promise<void>((resolve) => (resolveFirst = resolve));
   const finished = new Promise<void>((resolve, reject) => {
     const payload = Buffer.from(
-      JSON.stringify({ queryId: `q-7614-${Date.now()}`, prompt: "Say something long.", model: "claude-sonnet-4-5", useSession: false }),
+      JSON.stringify({ queryId: `q-7614-${Date.now()}`, prompt: "Say something long.", model: "claude-sonnet-5-5", useSession: false }),
     );
     const req = http.request(
       {

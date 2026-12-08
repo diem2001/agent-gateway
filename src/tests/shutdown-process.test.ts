@@ -433,7 +433,7 @@ async function api(): Promise<FakeAnthropicApi> {
 /** Starts a streaming chat answer for a new session and waits until the session exists. */
 async function openStream(gateway: Gateway, sessionId: string): Promise<{ ended: () => boolean; abort: () => void }> {
   let ended = false;
-  const payload = Buffer.from(JSON.stringify({ queryId: `q-${sessionId}`, prompt: "Say hello.", sessionId, model: "claude-sonnet-4-5" }));
+  const payload = Buffer.from(JSON.stringify({ queryId: `q-${sessionId}`, prompt: "Say hello.", sessionId, model: "claude-sonnet-5-5" }));
   const req = http.request(
     {
       host: "127.0.0.1",

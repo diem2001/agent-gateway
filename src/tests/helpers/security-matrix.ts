@@ -2544,7 +2544,7 @@ export interface QueryOutcome {
 export function queryAs(port: number, key: string, body: Record<string, unknown>, deadlineMs = 180_000, control?: { abort?: () => void }, host = "127.0.0.1"): Promise<QueryOutcome> {
   return new Promise((resolve) => {
     const started = Date.now();
-    const payload = Buffer.from(JSON.stringify({ model: "claude-sonnet-4-5", ...body }), "utf8");
+    const payload = Buffer.from(JSON.stringify({ model: "claude-sonnet-5-5", ...body }), "utf8");
     const chunks: Buffer[] = [];
     let aborted = false;
     let settled = false;
@@ -2892,7 +2892,7 @@ export interface SecurityRig {
   logLevel: "info" | "debug";
 }
 
-export const SECURITY_PROMPT_MODEL = "claude-sonnet-4-5";
+export const SECURITY_PROMPT_MODEL = "claude-sonnet-5-5";
 
 function write(file: string, content: string): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });

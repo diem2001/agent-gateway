@@ -2,6 +2,7 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { ContentBlock } from "./query.js";
 import { log } from "./logging.js";
+import { DEFAULT_MODEL } from "./models.js";
 import type { StreamEvent } from "./event-cache.js";
 import { getAllTools } from "./tools.js";
 import type { WebhookContext } from "./webhook.js";
@@ -353,7 +354,7 @@ export async function runQuery({ prompt, content, systemPrompt, model, allowedTo
   const options: Record<string, unknown> = {
     allowedTools: effectiveTools,
     permissionMode: "bypassPermissions",
-    model: model || "claude-opus-4-6",
+    model: model || DEFAULT_MODEL,
     abortController,
     includePartialMessages: true,
     // The sandbox's working directory: the conversation's persistent work area, which the agent can write.

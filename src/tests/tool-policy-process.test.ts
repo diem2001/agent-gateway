@@ -165,7 +165,7 @@ async function run(r: Rig, extra: Record<string, unknown>): Promise<{ status: nu
   const res = await gatewayRequest(r.gateway.port, "POST", "/v1/query", {
     queryId: `q-7637-${Date.now()}`,
     prompt: PROMPT,
-    model: "claude-sonnet-4-5",
+    model: "claude-sonnet-5-5",
     useSession: false,
     user_id: "user-7637",
     conversation_id: "conv-7637",

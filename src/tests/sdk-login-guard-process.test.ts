@@ -342,7 +342,7 @@ async function runAgent(gateway: SpawnedGateway, body: Record<string, unknown>, 
         JSON.stringify({
           queryId: `q-${randomBytes(4).toString("hex")}`,
           prompt: `Look up record R-1 with ${STUB_TOOL_NAME}.`,
-          model: "claude-sonnet-4-5",
+          model: "claude-sonnet-5-5",
           useSession: false,
           ...body,
         }),

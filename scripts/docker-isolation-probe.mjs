@@ -129,7 +129,7 @@ function httpRequest(port, method, urlPath, body, key = API_KEY) {
 }
 
 async function query(port, body, key = API_KEY) {
-  const reply = await httpRequest(port, "POST", "/v1/query", { model: "claude-sonnet-4-5", useSession: true, ...body }, key);
+  const reply = await httpRequest(port, "POST", "/v1/query", { model: "claude-sonnet-5-5", useSession: true, ...body }, key);
   return reply.text
     .split("\n")
     .filter((l) => l.trim().startsWith("{"))
@@ -191,7 +191,7 @@ async function scriptedApi() {
       const warmup = prompt.trim() === "Warmup";
       const toolResultsAfter = messages.slice(lastPromptAt + 1).flatMap((m) => (Array.isArray(m.content) ? m.content.filter((b) => b.type === "tool_result") : []));
       const tag = /\[\[(BASH|READ):([A-Za-z0-9+/=_-]+)\]\]/.exec(prompt);
-      const model = body.model ?? "claude-sonnet-4-5";
+      const model = body.model ?? "claude-sonnet-5-5";
       const usage = { input_tokens: 10, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
       let content;
       if (!warmup && tag) messageRequests += 1;
@@ -254,7 +254,7 @@ const readTool = (file) => `[[READ:${Buffer.from(file).toString("base64")}]]`;
 
 /** Opens a streaming query and keeps the connection; `abort()` closes it the way a disconnecting client does. */
 function holdQuery(port, body) {
-  const payload = Buffer.from(JSON.stringify({ model: "claude-sonnet-4-5", useSession: true, ...body }));
+  const payload = Buffer.from(JSON.stringify({ model: "claude-sonnet-5-5", useSession: true, ...body }));
   const req = http.request({ host: "127.0.0.1", port, method: "POST", path: "/v1/query", agent: false, headers: { Authorization: `Bearer ${API_KEY}`, "Content-Type": "application/json", "Content-Length": payload.length } }, (res) => res.resume());
   req.on("error", () => {});
   req.end(payload);

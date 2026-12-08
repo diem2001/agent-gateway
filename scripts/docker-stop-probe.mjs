@@ -173,7 +173,7 @@ async function hangingApi() {
 
 /** Opens a streaming POST /v1/query; resolves to its end time once the response closes. */
 function openStream(port, sessionId) {
-  const payload = Buffer.from(JSON.stringify({ queryId: `q-${RAND}`, prompt: "Say hello.", sessionId, model: "claude-sonnet-4-5" }));
+  const payload = Buffer.from(JSON.stringify({ queryId: `q-${RAND}`, prompt: "Say hello.", sessionId, model: "claude-sonnet-5-5" }));
   return new Promise((resolve) => {
     const req = http.request(
       {

@@ -39,7 +39,7 @@ interface Ndjson {
 
 function queryAs(port: number, key: string, body: Record<string, unknown>): Promise<{ events: Ndjson[]; status: number }> {
   return new Promise((resolve, reject) => {
-    const payload = Buffer.from(JSON.stringify({ model: "claude-sonnet-4-5", ...body }), "utf8");
+    const payload = Buffer.from(JSON.stringify({ model: "claude-sonnet-5-5", ...body }), "utf8");
     const req = http.request(
       { host: "127.0.0.1", port, method: "POST", path: "/v1/query", agent: false, headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", "Content-Length": payload.length } },
       (res) => {

@@ -337,7 +337,7 @@ interface Ndjson {
 }
 
 async function ask(f: Fixture, body: Record<string, unknown>): Promise<Ndjson[]> {
-  const res = await gatewayRequest(f.gateway.port, "POST", "/v1/query", { queryId: `q-7679-${Date.now()}-${Math.floor(Math.random() * 1e6)}`, model: "claude-sonnet-4-5", ...body });
+  const res = await gatewayRequest(f.gateway.port, "POST", "/v1/query", { queryId: `q-7679-${Date.now()}-${Math.floor(Math.random() * 1e6)}`, model: "claude-sonnet-5-5", ...body });
   return res.text.split("\n").filter((l) => l.trim().startsWith("{")).map((l) => JSON.parse(l) as Ndjson);
 }
 

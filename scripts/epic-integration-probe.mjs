@@ -324,7 +324,7 @@ async function main() {
     const controls = [];
     const stub = doubles.jira;
     const upload = doubles.upload;
-    const authQuery = { queryId: "q-auth", prompt: "AUTH-PROMPT", model: "claude-sonnet-4-5", useSession: false, enforcedTools: [] };
+    const authQuery = { queryId: "q-auth", prompt: "AUTH-PROMPT", model: "claude-sonnet-5-5", useSession: false, enforcedTools: [] };
     const runs = () => new Set(model.api.requests.filter((r) => r.userTexts.some((t) => t.includes("AUTH-PROMPT")) && !r.warmup).map((r) => r.session)).size;
     const rows = [
       ["query", "no key", undefined, 401, 0, 0],
@@ -383,7 +383,7 @@ async function main() {
   {
     const mark = await logMark();
     const webhookBefore = doubles.webhookReqlift.hits.length;
-    const base = { model: "claude-sonnet-4-5", conversation_id: "ui-conv-1", systemPrompt: "You are the reqlift assistant." };
+    const base = { model: "claude-sonnet-5-5", conversation_id: "ui-conv-1", systemPrompt: "You are the reqlift assistant." };
     const jiraBefore = doubles.jira.authorizations().length;
     const chat = await turn({
       label: "reqlift",
@@ -434,7 +434,7 @@ async function main() {
   {
     const mark = await logMark();
     const hooksBefore = doubles.webhookDiemcrm.hits.length;
-    const shape = { model: "claude-sonnet-4-5", variant: "A", gatewayMode: "website-builder", system_prompt: "You build websites." };
+    const shape = { model: "claude-sonnet-5-5", variant: "A", gatewayMode: "website-builder", system_prompt: "You build websites." };
     const chat = await turn({ label: "diemcrm", prompt: "DC-CHAT", session: "dc-website-uuid", steps: [{ name: "mcp__agent-gateway-tools__wsb_tool", input: {} }, bash("echo DC-FIXTURE > /work/dc.txt; echo WROTE")], body: shape });
     const resumed = await turn({ label: "diemcrm", prompt: "DC-RESUME", session: "dc-website-uuid", steps: [{ name: "Read", input: { file_path: "/work/dc.txt" } }], body: shape });
     const problems = [];
@@ -518,8 +518,8 @@ async function main() {
     const after = await waitHealth();
     const problems = [];
     if (after.isolation !== "ok") problems.push("/health isolation is not ok after the restart");
-    const rl = await turn({ label: "reqlift", prompt: "RL-AFTER-RESTART", session: "rl-conv", steps: [{ name: "Read", input: { file_path: "/work/rl.txt" } }, { name: "mcp__agent-gateway-tools__rl_tool", input: {} }], body: { user_id: "user-1", model: "claude-sonnet-4-5", conversation_id: "ui-conv-1", systemPrompt: "You are the reqlift assistant." } });
-    const dc = await turn({ label: "diemcrm", prompt: "DC-AFTER-RESTART", session: "dc-website-uuid", steps: [{ name: "Read", input: { file_path: "/work/dc.txt" } }, { name: "mcp__agent-gateway-tools__wsb_tool", input: {} }], body: { model: "claude-sonnet-4-5", variant: "A", gatewayMode: "website-builder", system_prompt: "You build websites." } });
+    const rl = await turn({ label: "reqlift", prompt: "RL-AFTER-RESTART", session: "rl-conv", steps: [{ name: "Read", input: { file_path: "/work/rl.txt" } }, { name: "mcp__agent-gateway-tools__rl_tool", input: {} }], body: { user_id: "user-1", model: "claude-sonnet-5-5", conversation_id: "ui-conv-1", systemPrompt: "You are the reqlift assistant." } });
+    const dc = await turn({ label: "diemcrm", prompt: "DC-AFTER-RESTART", session: "dc-website-uuid", steps: [{ name: "Read", input: { file_path: "/work/dc.txt" } }, { name: "mcp__agent-gateway-tools__wsb_tool", input: {} }], body: { model: "claude-sonnet-5-5", variant: "A", gatewayMode: "website-builder", system_prompt: "You build websites." } });
     if (!done(rl) || !(rl.results[0]?.text ?? "").includes("RL-FIXTURE") || !(rl.results[1]?.text ?? "").includes("WEBHOOK-RESULT")) problems.push("the reqlift conversation did not resume after the restart");
     if (!done(dc) || !(dc.results[0]?.text ?? "").includes("DC-FIXTURE") || !(dc.results[1]?.text ?? "").includes("WEBHOOK-RESULT")) problems.push("the diemcrm conversation did not resume after the restart");
     const stateKept = await call("GET", "/v1/tools", undefined, K.reqlift);
@@ -648,7 +648,7 @@ async function startRole(route) {
   const command = `python3 -c ${matrix.shellQuote(`import os, sys, time\nopen('/work/${file}', 'w').write(sys.argv[1])\nend = time.time() + 150\nwhile time.time() < end and not os.path.exists('/work/stop'):\n    time.sleep(0.2)`)} ${matrix.shellQuote(v.sessionBFile)} ${tag}`;
   const prompt = `ROLE ${v.sessionBTurn} ${tag}`;
   model.scripts.push(matrix.scriptOf(prompt, [{ name: "Bash", input: { command, description: "role" } }]));
-  const outcome = matrix.queryAs(PORT, K.diemcrm, { queryId: `q-${tag}`, sessionId, prompt, user_id: "user-b", useSession: true, enforcedTools: ["Bash"], model: "claude-sonnet-4-5" }, 200_000, undefined, ip);
+  const outcome = matrix.queryAs(PORT, K.diemcrm, { queryId: `q-${tag}`, sessionId, prompt, user_id: "user-b", useSession: true, enforcedTools: ["Bash"], model: "claude-sonnet-5-5" }, 200_000, undefined, ip);
   for (const end = Date.now() + 60_000; ; await delay(200)) {
     if ((Number(await session.docker("exec", names.container, "sh", "-c", `pgrep -fc '[${tag[0]}]${tag.slice(1)}' || true`).catch(() => "0")) || 0) > 0) break;
     if (Date.now() > end) throw new Error("the concurrent conversation did not start");

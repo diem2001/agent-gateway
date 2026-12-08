@@ -159,7 +159,7 @@ describe("a registered stdio server in its own tool sandbox (real runtime, real 
     ]);
     const res = await gatewayRequest(r.gateway.port, "POST", "/v1/query", {
       queryId: `q-7679-${Date.now()}`,
-      model: "claude-sonnet-4-5",
+      model: "claude-sonnet-5-5",
       prompt: "S1-RUN",
       sessionId: "s1",
       useSession: true,
@@ -202,7 +202,7 @@ describe("a registered stdio server in its own tool sandbox (real runtime, real 
 
   it("without an override the registry value is the one the server sees, and its tool is offered under the unchanged name", async () => {
     const r = await rig([{ name: "mcp__local__echo", prompt: "S2-RUN", input: {} }]);
-    const res = await gatewayRequest(r.gateway.port, "POST", "/v1/query", { queryId: `q-7679-${Date.now()}`, model: "claude-sonnet-4-5", prompt: "S2-RUN", useSession: false });
+    const res = await gatewayRequest(r.gateway.port, "POST", "/v1/query", { queryId: `q-7679-${Date.now()}`, model: "claude-sonnet-5-5", prompt: "S2-RUN", useSession: false });
     expect(res.status).toBe(200);
     const offered = r.api.requests.find((q) => q.userTexts.at(-1)?.includes("S2-RUN") && !q.warmup)?.tools ?? [];
     expect(offered).toEqual(expect.arrayContaining(["mcp__local__echo", "mcp__local__hang"]));
@@ -212,13 +212,13 @@ describe("a registered stdio server in its own tool sandbox (real runtime, real 
 
   it("a tool outside the caller's grant is TOOL_DENIED and never reaches the server", async () => {
     const r = await rig([{ name: "mcp__local__hang", prompt: "S3-RUN", input: {} }]);
-    await gatewayRequest(r.gateway.port, "POST", "/v1/query", { queryId: `q-7679-${Date.now()}`, model: "claude-sonnet-4-5", prompt: "S3-RUN", useSession: false, allowedTools: ["mcp__local__echo"] });
+    await gatewayRequest(r.gateway.port, "POST", "/v1/query", { queryId: `q-7679-${Date.now()}`, model: "claude-sonnet-5-5", prompt: "S3-RUN", useSession: false, allowedTools: ["mcp__local__echo"] });
     expect(resultFor(r, "S3-RUN")).toEqual(expect.objectContaining({ isError: true, text: "TOOL_DENIED: This tool is not allowed for this request. Do not retry; continue without it or tell the user." }));
   });
 
   it("an unanswered call ends at AGENT_MCP_TOOL_TIMEOUT_MS with TOOL_TIMEOUT, and the tool sandbox is gone afterwards", async () => {
     const r = await rig([{ name: "mcp__local__hang", prompt: "S4-RUN", input: {} }], { AGENT_MCP_TOOL_TIMEOUT_MS: "2000" });
-    await gatewayRequest(r.gateway.port, "POST", "/v1/query", { queryId: `q-7679-${Date.now()}`, model: "claude-sonnet-4-5", prompt: "S4-RUN", useSession: false });
+    await gatewayRequest(r.gateway.port, "POST", "/v1/query", { queryId: `q-7679-${Date.now()}`, model: "claude-sonnet-5-5", prompt: "S4-RUN", useSession: false });
     expect(resultFor(r, "S4-RUN")?.text).toBe('TOOL_TIMEOUT: "local" did not answer within 2 seconds. Try again later or with a smaller request; if it keeps happening, tell your gateway administrator.');
     await vi.waitFor(() => expect(hostServerProcesses()).toEqual([]), { timeout: 10_000 });
   });
@@ -242,7 +242,7 @@ describe("the tool sandbox does not outlive its run (real runtime, real bwrap)",
       req.on("error", () => resolve());
       req.on("close", () => resolve());
     });
-    req.end(JSON.stringify({ queryId: `q-7679-${Date.now()}`, model: "claude-sonnet-4-5", prompt: "K-RUN", useSession: false }));
+    req.end(JSON.stringify({ queryId: `q-7679-${Date.now()}`, model: "claude-sonnet-5-5", prompt: "K-RUN", useSession: false }));
     await vi.waitFor(() => expect(hostServerProcesses().length).toBeGreaterThan(0), { timeout: 30_000 });
     return { abort: () => req.destroy(), ended };
   }

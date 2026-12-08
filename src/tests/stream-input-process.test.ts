@@ -186,7 +186,7 @@ let queryCounter = 0;
 /** One scripted run as `key`; returns the stream's and the replay's `tool_use` events. */
 async function run(rig: Rig, key: string, prompt = "Run the scripted tool calls."): Promise<{ queryId: string; status: number; stream: Ndjson[]; all: Ndjson[]; replayStatus: number; replayed: Ndjson[] }> {
   const queryId = `q-8096-${process.pid}-${++queryCounter}`;
-  const res = await gatewayRequest(rig.gateway.port, "POST", "/v1/query", { queryId, prompt, model: "claude-sonnet-4-5", useSession: false }, key);
+  const res = await gatewayRequest(rig.gateway.port, "POST", "/v1/query", { queryId, prompt, model: "claude-sonnet-5-5", useSession: false }, key);
   const all = lines(res.text);
   const replay = await gatewayRequest(rig.gateway.port, "GET", `/v1/query/${queryId}/events`, undefined, key);
   return { queryId, status: res.status, stream: toolUses(all), all, replayStatus: replay.status, replayed: toolUses(lines(replay.text)) };

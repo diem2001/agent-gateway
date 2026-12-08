@@ -247,7 +247,7 @@ function reapLater(pids: number[]): void {
 /** A new conversation `s-<tag>` on a model that never answers: the request is not awaited; the entry is listed at once. */
 async function startConversation(gateway: Gateway, tag: string): Promise<void> {
   const id = `s-${tag}`;
-  const payload = Buffer.from(JSON.stringify({ queryId: `q-${tag}`, prompt: "Say hello.", sessionId: id, model: "claude-sonnet-4-5" }));
+  const payload = Buffer.from(JSON.stringify({ queryId: `q-${tag}`, prompt: "Say hello.", sessionId: id, model: "claude-sonnet-5-5" }));
   const req = http.request(
     {
       host: "127.0.0.1",
