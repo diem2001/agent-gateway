@@ -211,7 +211,8 @@ app.get("/v1/sessions", (req, res) => {
 });
 
 // 200 only when the conversation's folder is gone; 503 `erasure_pending` while the gateway still has to finish it;
-// 409 `legacy_not_erased` for a conversation from before the isolation update (MVP-7402, session-erasure.ts).
+// 409 `legacy_not_erased` for a conversation from before the isolation update until the operator's cleanup of the
+// old shared store is verified complete, then 200 (MVP-7402, MVP-8166, session-erasure.ts).
 app.delete("/v1/sessions/:id", deleteSessionRoute);
 
 /* ------------------------------------------------------------------ */

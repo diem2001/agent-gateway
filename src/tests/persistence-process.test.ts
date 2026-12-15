@@ -510,7 +510,8 @@ describe("An unreadable file is kept, reported and never overwritten", () => {
 /* ------------------------------------------------------------------ */
 
 describe.skipIf(IS_ROOT)(`An unreadable file that cannot be moved aside is left untouched ${skipAsRoot}`, () => {
-  it.each(AREAS)("%s", async (area) => {
+  // The sessions area records an ownership loss first (MVP-8166 D6); its row is below.
+  it.each(AREAS.filter((a) => a !== "sessions"))("%s", async (area) => {
     const fx = fixture();
     const file = fx.file(area);
     const original = Buffer.from("{ this is not json");
@@ -541,6 +542,32 @@ describe.skipIf(IS_ROOT)(`An unreadable file that cannot be moved aside is left 
     }
     report = await health(gateway);
     expect(report.persistenceIssues).toEqual([{ area, problem: "unreadable-not-preserved", file }]);
+  }, 75_000);
+
+  it("sessions (MVP-8166 D6): the loss cannot be recorded, so the file stays in place and saves are held; once the directory is writable the next save records the loss, sets the file aside and saves", async () => {
+    const fx = fixture();
+    const file = fx.file("sessions");
+    const original = Buffer.from("{ this is not json");
+    fs.writeFileSync(file, original);
+    fs.chmodSync(fx.dirs.sessions, 0o555);
+
+    const gateway = await startGateway(fx);
+    expect(gateway.output()).toMatch(/sessions\.ownership_loss unrecorded reason=invalid_json folders=\d+ code=record_write_failed saves=held/);
+    expect(errorLines(gateway.output())).toEqual([]);
+    let report = await health(gateway);
+    expect(report.persistenceIssues).toEqual([{ area: "sessions", problem: "ownership-loss-unrecorded", file }]);
+    expect(fs.readFileSync(file).equals(original)).toBe(true);
+
+    fs.chmodSync(fx.dirs.sessions, 0o755);
+    await changeArea(gateway, "sessions", "after-recovery");
+    expect(fileHoldsChange(file, "sessions", "after-recovery")).toBe(true);
+    const [copy] = corruptCopies(fx, "sessions");
+    expect(fs.readFileSync(copy).equals(original)).toBe(true);
+    const records = fs.readdirSync(`${file}.ownership`).filter((n) => n.startsWith("loss-"));
+    expect(records).toHaveLength(1);
+    expect(JSON.parse(fs.readFileSync(path.join(`${file}.ownership`, records[0]), "utf8")).reason).toBe("invalid_json");
+    report = await health(gateway);
+    expect(report.persistenceIssues).toEqual([{ area: "sessions", problem: "corrupt-preserved", file, preservedAs: [copy] }]);
   }, 75_000);
 });
 
@@ -598,7 +625,11 @@ describe("A file with an entry that cannot be restored is kept aside and the gat
     const copies = corruptCopies(fx, area);
     expect(copies).toHaveLength(1);
     expect(fs.readFileSync(copies[0]).equals(originalBytes)).toBe(true);
-    expect(fs.existsSync(file)).toBe(false);
+    if (area === "sessions") {
+      // MVP-8166 D6: the loss is recorded, the file set aside, and an empty registry saved at once.
+      expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual({ sessions: {}, sessionsByLabel: {} });
+      expect(fs.readdirSync(`${file}.ownership`).filter((n) => n.startsWith("loss-"))).toHaveLength(1);
+    } else expect(fs.existsSync(file)).toBe(false);
 
     const lines = errorLines(gateway.output());
     expect(lines).toEqual([

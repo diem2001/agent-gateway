@@ -11,7 +11,27 @@ export type PersistenceArea = "sessions" | "tools" | "mcpServers";
 export type PersistenceProblem =
   | "corrupt-preserved"
   | "unreadable-not-preserved"
-  | "write-failed";
+  | "write-failed"
+  /** Saves are held until the record of a lost registry is written (MVP-8166, sessions area only). */
+  | "ownership-loss-unrecorded";
+
+/** How a load ended (MVP-8166): `ok`, or why the file gave no data. */
+export type LoadOutcome = "ok" | "missing_file" | "read_error" | "invalid_json" | "unexpected_content";
+
+export interface LoadResult {
+  data: unknown;
+  outcome: LoadOutcome;
+  /** errno name of a read error. */
+  code?: string;
+}
+
+/**
+ * A hold on every save of one area (MVP-8166): before each save `retry` runs; while it returns false the save is
+ * skipped and reported as failed. The hold ends with the first `retry` that returns true.
+ */
+export interface SaveHold {
+  retry: () => boolean;
+}
 
 /** One entry of `persistenceIssues` in GET /health. */
 export interface PersistenceIssue {
@@ -190,6 +210,8 @@ export class PersistentStore {
   private writeFailed = false;
   /** errno name of the most recent failed save, for the shutdown ERROR line. */
   lastWriteErrorCode: string | undefined;
+  /** Saves are held until a lost registry is recorded (MVP-8166). */
+  private hold: SaveHold | null = null;
 
   constructor(options: PersistentStoreOptions) {
     this.area = options.area;
@@ -206,6 +228,16 @@ export class PersistentStore {
    * is suppressed for the lifetime of the process.
    */
   load(): unknown {
+    const result = this.loadWithOutcome();
+    if (result.outcome !== "ok" && result.outcome !== "missing_file") this.setAsideNow(result);
+    return result.data;
+  }
+
+  /**
+   * Reads the state file and reports how the load ended, without setting an unusable file aside (MVP-8166): the
+   * caller first records what the loss means and then calls `setAsideNow`, or leaves the file in place.
+   */
+  loadWithOutcome(): LoadResult {
     this.suppressed = false;
     this.removeTempLeftovers();
 
@@ -213,28 +245,44 @@ export class PersistentStore {
     try {
       raw = fs.readFileSync(this.file, "utf-8");
     } catch (e) {
-      if (errnoCode(e) === "ENOENT") return undefined;
-      this.setAside("read error", errnoCode(e));
-      return undefined;
+      if (errnoCode(e) === "ENOENT") return { data: undefined, outcome: "missing_file" };
+      return { data: undefined, outcome: "read_error", code: errnoCode(e) };
     }
 
     let data: unknown;
     try {
       data = JSON.parse(raw);
     } catch {
-      this.setAside("invalid JSON");
-      return undefined;
+      return { data: undefined, outcome: "invalid_json" };
     }
-    if (!this.isValid(data)) {
-      this.setAside("unexpected content");
-      return undefined;
-    }
-    return data;
+    if (!this.isValid(data)) return { data: undefined, outcome: "unexpected_content" };
+    return { data, outcome: "ok" };
+  }
+
+  /** Sets an unusable file aside as `load` does: renamed to `<file>.corrupt-<stamp>`, or every later save suppressed. */
+  setAsideNow(result: LoadResult): void {
+    const reason = { read_error: "read error", invalid_json: "invalid JSON", unexpected_content: "unexpected content" }[
+      result.outcome as "read_error" | "invalid_json" | "unexpected_content"
+    ];
+    if (reason) this.setAside(reason, result.code);
   }
 
   /** True when saves of this area are suppressed for this process (read-only accessor; MVP-7402). */
   isSuppressed(): boolean {
     return this.suppressed;
+  }
+
+  /**
+   * Holds every save until `hold.retry()` succeeds (MVP-8166), or ends the hold (`null`). A hold is not a
+   * suppression: `isSuppressed()` stays false, so the erase path treats a held save as a failed one.
+   */
+  setSaveHold(hold: SaveHold | null): void {
+    this.hold = hold;
+  }
+
+  /** True while saves are held. */
+  isHeld(): boolean {
+    return this.hold !== null;
   }
 
   /** Debounced save (100 ms), as before. */
@@ -254,6 +302,11 @@ export class PersistentStore {
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
+    }
+    if (this.hold) {
+      // The hold's retry may itself set the file aside (or fail to), so the suppression check below runs after it.
+      if (!this.hold.retry()) return false;
+      this.hold = null;
     }
     if (this.suppressed) {
       logPersistenceError({
@@ -295,6 +348,9 @@ export class PersistentStore {
     }
     if (this.writeFailed) {
       issues.push({ area: this.area, problem: "write-failed", file: this.file });
+    }
+    if (this.hold) {
+      issues.push({ area: this.area, problem: "ownership-loss-unrecorded", file: this.file });
     }
     return issues;
   }

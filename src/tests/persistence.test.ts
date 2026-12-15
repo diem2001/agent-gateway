@@ -247,6 +247,54 @@ describe("PersistentStore.load", () => {
   });
 });
 
+describe("PersistentStore.loadWithOutcome and the save hold (MVP-8166)", () => {
+  it("reports each outcome without setting anything aside; setAsideNow then moves the file as load would", () => {
+    const file = path.join(dir, "sessions.json");
+    const store = makeStore(file, () => ({ v: 1 }), "sessions");
+    expect(store.loadWithOutcome()).toEqual({ data: undefined, outcome: "missing_file" });
+    fs.writeFileSync(file, "{ broken");
+    const invalid = store.loadWithOutcome();
+    expect(invalid).toEqual({ data: undefined, outcome: "invalid_json" });
+    fs.writeFileSync(file, "null");
+    expect(store.loadWithOutcome().outcome).toBe("unexpected_content");
+    if (!IS_ROOT) {
+      fs.chmodSync(file, 0o000);
+      expect(store.loadWithOutcome()).toEqual({ data: undefined, outcome: "read_error", code: "EACCES" });
+      fs.chmodSync(file, 0o600);
+    }
+    fs.writeFileSync(file, '{"a":1}');
+    expect(store.loadWithOutcome()).toEqual({ data: { a: 1 }, outcome: "ok" });
+    expect(corruptCopies(file)).toEqual([]);
+    expect(errors).toEqual([]);
+
+    fs.writeFileSync(file, "{ broken");
+    store.setAsideNow(store.loadWithOutcome());
+    expect(fs.existsSync(file)).toBe(false);
+    expect(corruptCopies(file)).toHaveLength(1);
+    expect(errors[0]).toContain("reason=invalid JSON, starting empty");
+  });
+
+  it("a hold skips every save until its retry succeeds, reports ownership-loss-unrecorded, and is not a suppression", () => {
+    const file = path.join(dir, "sessions.json");
+    fs.writeFileSync(file, "kept bytes");
+    const store = makeStore(file, () => ({ v: 2 }), "sessions");
+    let allow = false;
+    const retry = vi.fn(() => allow);
+    store.setSaveHold({ retry });
+    expect(store.isHeld()).toBe(true);
+    expect(store.flush()).toBe(false);
+    expect(fs.readFileSync(file, "utf8")).toBe("kept bytes");
+    expect(store.isSuppressed()).toBe(false);
+    expect(store.issues()).toEqual([{ area: "sessions", problem: "ownership-loss-unrecorded", file }]);
+    allow = true;
+    expect(store.flush()).toBe(true);
+    expect(retry).toHaveBeenCalledTimes(2);
+    expect(store.isHeld()).toBe(false);
+    expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual({ v: 2 });
+    expect(store.issues()).toEqual([]);
+  });
+});
+
 describe("PersistentStore saves and issues", () => {
   it("writes JSON.stringify(data, null, 2) byte for byte", () => {
     const file = path.join(dir, "tools.json");
@@ -457,10 +505,18 @@ describe.each(CASES)("$area store", (c) => {
   beforeEach(() => {
     file = path.join(dir, c.fileName);
     process.env[c.envKey] = file;
+    // The sessions load lists conversation folders after a loss (MVP-8166): an absent root below the temp dir, never the home.
+    process.env.AGENT_SANDBOX_ROOT = path.join(dir, "sandbox-root");
   });
   afterEach(() => {
     delete process.env[c.envKey];
+    delete process.env.AGENT_SANDBOX_ROOT;
   });
+
+  /** The sessions area adds one `sessions.ownership_loss recorded` line before setting a lost file aside (MVP-8166). */
+  function persistenceErrors(): string[] {
+    return errors.filter((l) => !l.startsWith("[sessions] sessions.ownership_loss recorded "));
+  }
 
   async function report() {
     const { persistenceReport } = await import("../persistence.js");
@@ -509,9 +565,16 @@ describe.each(CASES)("$area store", (c) => {
     expect(copies).toHaveLength(1);
     expect(fs.readFileSync(path.join(dir, copies[0]), "utf8")).toBe(bytes);
     expect((await report()).map((i) => i.problem)).toEqual(["corrupt-preserved"]);
-    expect(errors).toEqual([
+    expect(persistenceErrors()).toEqual([
       `ERROR persistence area=${c.area} problem=corrupt-preserved file=${file} preservedAs=${path.join(dir, copies[0])} reason=unexpected content, starting empty (see /health)`,
     ]);
+    const recorded = errors.filter((l) => l.startsWith("[sessions] sessions.ownership_loss recorded "));
+    expect(recorded).toHaveLength(c.area === "sessions" ? 1 : 0);
+    if (c.area === "sessions") {
+      expect(recorded[0]).toMatch(/^\[sessions\] sessions\.ownership_loss recorded reason=unexpected_content folders=0 loss=\S+$/);
+      // The record is written before the set-aside (D6).
+      expect(errors.indexOf(recorded[0])).toBeLessThan(errors.findIndex((l) => l.startsWith("ERROR persistence")));
+    }
   });
 
   it.each(c.tolerated)("existing file loads as before (%s)", async (_label, content, names, env) => {
@@ -548,7 +611,9 @@ describe.each(CASES)("$area store", (c) => {
     expect(flushed).toBe(false);
     expect(fs.readFileSync(file, "utf8")).toBe("{not json");
     expect(corruptCopies(file)).toEqual([]);
-    expect((await report()).map((i) => i.problem)).toEqual(["unreadable-not-preserved"]);
+    // The sessions area cannot record the loss in an unwritable directory, so it never tries the move aside: its
+    // saves are held instead (MVP-8166 D6). The other areas keep the suppression.
+    expect((await report()).map((i) => i.problem)).toEqual([c.area === "sessions" ? "ownership-loss-unrecorded" : "unreadable-not-preserved"]);
   });
 });
 

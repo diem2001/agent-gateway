@@ -1,6 +1,15 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { log, logAlways } from "./logging.js";
-import { createPersistentStore } from "./persistence.js";
+import {
+  type LossReason,
+  type LossRecord,
+  ensureOwnershipDir,
+  hasPreservedCopy,
+  listConversationFolders,
+  readOwnershipState,
+  writeLossRecord,
+} from "./ownership-loss.js";
+import { createPersistentStore, type LoadResult } from "./persistence.js";
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                               */
@@ -64,6 +73,11 @@ interface PersistedData {
   sessionsByLabel?: Record<string, Record<string, Session>>;
   /** Erased conversations per label and client id (MVP-7402): answers the owning label's late DELETE with 200. */
   erasedByLabel?: Record<string, Record<string, ErasedMarker>>;
+  /**
+   * Erased legacy entries by raw client id (MVP-8166): written when a DELETE removed a legacy entry after the old
+   * shared store was verifiably cleaned up; answers a repeated DELETE with 200 for every label.
+   */
+  erasedLegacy?: Record<string, ErasedMarker>;
   /** Written by versions before MVP-7402 R1 only: ignored at load (the idle timeout comes from the environment) and never written. */
   settings?: unknown;
 }
@@ -78,6 +92,8 @@ const sessions = new Map<string, Session>();
 const sessionsByLabel = new Map<string, Map<string, Session>>();
 /** Erased markers per label (MVP-7402). Maps, never plain objects: a client id is caller-controlled (`__proto__`). */
 const erasedByLabel = new Map<string, Map<string, ErasedMarker>>();
+/** Erased legacy entries (MVP-8166). A Map: the raw client id is caller-controlled. */
+const erasedLegacy = new Map<string, ErasedMarker>();
 
 /** A conversation id for a log line: bounded to 128 characters and JSON-escaped, so it can never forge a line (MVP-7402). */
 export function logId(id: string): string {
@@ -168,7 +184,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
  * timeout, because the expiry check and GET /v1/sessions read it. A missing
  * `sessions` or `settings` key and a non-numeric timeout load as before.
  */
-function isPersistedData(data: unknown): boolean {
+export function isPersistedData(data: unknown): boolean {
   if (!isObject(data)) return false;
   const sessionsOk =
     data.sessions === undefined ||
@@ -177,6 +193,7 @@ function isPersistedData(data: unknown): boolean {
       Object.values(data.sessions).every((session) => isObject(session) && typeof session.lastUsed === "number" && hasValidIsolationFields(session)));
   if (!sessionsOk) return false;
   if (!hasValidMarkers(data.erasedByLabel)) return false;
+  if (!hasValidLegacyMarkers(data.erasedLegacy)) return false;
   const byLabel = data.sessionsByLabel;
   if (byLabel === undefined || byLabel === null) return true;
   if (!isObject(byLabel)) return false;
@@ -194,6 +211,13 @@ function isPersistedData(data: unknown): boolean {
           typeof session.sandboxDirId === "string",
       ),
   );
+}
+
+/** `erasedLegacy` (MVP-8166): absent, or client ids whose marker holds a finite `erasedAt` and nothing else. */
+function hasValidLegacyMarkers(markers: unknown): boolean {
+  if (markers === undefined || markers === null) return true;
+  if (!isObject(markers)) return false;
+  return Object.values(markers).every((marker) => isObject(marker) && Object.keys(marker).length === 1 && typeof marker.erasedAt === "number" && Number.isFinite(marker.erasedAt));
 }
 
 /** `erasedByLabel`: absent, or labels (non-empty names) of client ids whose marker holds a finite `erasedAt` and nothing else. */
@@ -237,6 +261,8 @@ const store = createPersistentStore({
     sessionsByLabel: Object.fromEntries([...sessionsByLabel].map(([label, map]) => [label, Object.fromEntries(map)])),
     // Additive: absent until the first erasure, so a file that never saw one is written back unchanged.
     ...(erasedByLabel.size > 0 ? { erasedByLabel: Object.fromEntries([...erasedByLabel].map(([label, map]) => [label, Object.fromEntries(map)])) } : {}),
+    // Additive (MVP-8166): absent until the first legacy erasure.
+    ...(erasedLegacy.size > 0 ? { erasedLegacy: Object.fromEntries(erasedLegacy) } : {}),
   }),
   isValid: isPersistedData,
 });
@@ -245,9 +271,152 @@ const store = createPersistentStore({
 /*  Persistence                                                         */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/*  Ownership loss (MVP-8166, decisions D5 and D6)                      */
+/* ------------------------------------------------------------------ */
+
+interface PendingLoss {
+  reason: LossReason;
+  detectedAt: number;
+  /** The folders captured at detection; null when the listing itself failed (listed again at the next retry). */
+  folders: string[] | null;
+  /** The load result, so the bad file is set aside only after the record is on disk. */
+  result: LoadResult;
+}
+
+/** A detected loss whose record is not on disk yet. While it exists every sessions save is held. */
+let pendingLoss: PendingLoss | null = null;
+
+/** The reason of a loss whose record could not be written yet, or null. The orphan sweep removes nothing while set. */
+export function pendingOwnershipLoss(): LossReason | null {
+  return pendingLoss?.reason ?? null;
+}
+
+/**
+ * Writes the record of the pending loss with the reason and folders captured at detection; on success the bad file is
+ * set aside (D6 order: record, then set-aside, then save). False while it still cannot be written.
+ */
+function recordPendingLoss(): boolean {
+  const loss = pendingLoss;
+  if (!loss) return true;
+  if (loss.folders === null) {
+    const listing = listConversationFolders();
+    if (!listing.ok) return false;
+    // A loss under the old code covers only what the loaded registry does not reference.
+    const referenced = loss.reason === "preexisting_set_aside" ? referencedFolders() : new Set<string>();
+    loss.folders = listing.folders.filter((id) => !referenced.has(id));
+  }
+  let record: LossRecord;
+  try {
+    record = writeLossRecord(PERSIST_PATH, loss.reason, loss.detectedAt, loss.folders);
+  } catch {
+    return false;
+  }
+  pendingLoss = null;
+  logAlways("sessions", `sessions.ownership_loss recorded reason=${record.reason} folders=${record.folders.length} loss=${record.lossId}`);
+  store.setAsideNow(loss.result);
+  return true;
+}
+
+/**
+ * Retries the record of a pending loss outside a save (the orphan sweep calls this on every sweep). When it succeeds
+ * the hold ends and the registry is saved at once. True when no loss is pending afterwards.
+ */
+export function retryOwnershipLoss(): boolean {
+  if (!pendingLoss) return true;
+  if (!recordPendingLoss()) return false;
+  store.setSaveHold(null);
+  store.flush();
+  return true;
+}
+
+/**
+ * The registry gave no usable data (or none at all while folders exist): record the folders present now, then set
+ * the bad file aside and save at once. If the listing or the write fails, the bad file stays in place (or stays
+ * missing), every save is held and retried, and every later startup detects the same loss again.
+ */
+function handleLostRegistry(result: LoadResult): void {
+  const listing = listConversationFolders();
+  // A fresh install: no registry and no folders.
+  if (result.outcome === "missing_file" && listing.ok && listing.folders.length === 0) return;
+  const reason = result.outcome as LossReason;
+  pendingLoss = { reason, detectedAt: Date.now(), folders: listing.ok ? listing.folders : null, result };
+  if (listing.ok && recordPendingLoss()) {
+    store.flush();
+    return;
+  }
+  store.setSaveHold({ retry: recordPendingLoss });
+  const count = listing.ok ? String(listing.folders.length) : "unknown";
+  const code = listing.ok ? "record_write_failed" : listing.code;
+  logAlways("sessions", `sessions.ownership_loss unrecorded reason=${reason} folders=${count} code=${code} saves=held`);
+}
+
+/**
+ * First activation (D6): no record directory yet, but a `.corrupt-*` copy shows the registry was lost under the
+ * code before MVP-8166. Every folder the loaded registry does not reference is recorded as `preexisting_set_aside`.
+ * The directory is created either way, so this runs once.
+ */
+function handleFirstActivation(): void {
+  const state = readOwnershipState(PERSIST_PATH);
+  if (!state.ok || state.exists || !hasPreservedCopy(PERSIST_PATH)) return;
+  const listing = listConversationFolders();
+  const referenced = referencedFolders();
+  const unreferenced = listing.ok ? listing.folders.filter((id) => !referenced.has(id)) : null;
+  if (unreferenced !== null && unreferenced.length === 0) {
+    try {
+      ensureOwnershipDir(PERSIST_PATH);
+    } catch {
+      // Tried again at the next start.
+    }
+    return;
+  }
+  pendingLoss = { reason: "preexisting_set_aside", detectedAt: Date.now(), folders: unreferenced, result: { data: undefined, outcome: "ok" } };
+  if (unreferenced !== null && recordPendingLoss()) return;
+  store.setSaveHold({ retry: recordPendingLoss });
+  logAlways("sessions", `sessions.ownership_loss unrecorded reason=preexisting_set_aside folders=${unreferenced?.length ?? "unknown"} code=${listing.ok ? "record_write_failed" : listing.code} saves=held`);
+}
+
+/**
+ * The folder names a registry file references (for the read-only operator tool, which never loads the registry into
+ * this module). The data must have passed `isPersistedData`.
+ */
+export function folderIdsOfRegistry(data: unknown): Set<string> {
+  const parsed = data as PersistedData;
+  const entries = [...Object.values(parsed.sessions ?? {}), ...Object.values(parsed.sessionsByLabel ?? {}).flatMap((map) => Object.values(map))];
+  return new Set(entries.flatMap((entry) => (typeof entry.sandboxDirId === "string" ? [entry.sandboxDirId] : [])));
+}
+
+/** Every folder name an entry references (live entries and tombstones, any label, legacy included). */
+export function referencedFolders(): Set<string> {
+  return new Set(allSessions().flatMap((entry) => (entry.sandboxDirId ? [entry.sandboxDirId] : [])));
+}
+
+/** The registry file (`SESSION_PERSIST_PATH`); the ownership records live next to it. */
+export function sessionsRegistryPath(): string {
+  return PERSIST_PATH;
+}
+
+let registryLoaded = false;
+
+/** True once `loadSessions` ran in this process: the orphan sweep never decides on maps that were never loaded. */
+export function sessionsRegistryLoaded(): boolean {
+  return registryLoaded;
+}
+
 export function loadSessions(): void {
-  const data = store.load() as PersistedData | undefined;
-  if (!data) return;
+  registryLoaded = true;
+  pendingLoss = null;
+  store.setSaveHold(null);
+  const result = store.loadWithOutcome();
+  if (result.outcome !== "ok") {
+    handleLostRegistry(result);
+    return;
+  }
+  restoreSessions(result.data as PersistedData);
+  handleFirstActivation();
+}
+
+function restoreSessions(data: PersistedData): void {
   const now = Date.now();
 
   // A timeout saved by an earlier version is ignored: only the environment sets it. The next save drops the key.
@@ -282,6 +451,11 @@ export function loadSessions(): void {
       if (labelEntry(label, id)) continue;
       markerMap(label, true)!.set(id, { erasedAt: marker.erasedAt });
     }
+  }
+  // Legacy markers (MVP-8166); an id in use again by any label or as a legacy entry is not an erased one.
+  for (const [id, marker] of Object.entries(data.erasedLegacy || {})) {
+    if (sessions.has(id) || [...sessionsByLabel.values()].some((map) => map.has(id))) continue;
+    erasedLegacy.set(id, { erasedAt: marker.erasedAt });
   }
 
   log("sessions", `Restored ${getSessionCount()} session(s) from disk`);
@@ -384,6 +558,7 @@ export function getSession(
     // The id is in use again: a later DELETE concerns this new conversation, not the erased one.
     markerMap(caller.label, false)?.delete(sessionId);
   } else sessions.set(sessionId, entry);
+  erasedLegacy.delete(sessionId);
   persistSessions();
 
   log("sessions", `Created session ${logId(sessionId)}`);
@@ -471,6 +646,23 @@ export function hasErasedMarker(label: string, clientId: string): boolean {
 /** True when an ownerless legacy entry (from before the isolation update) exists under that raw id. */
 export function hasLegacyEntry(clientId: string): boolean {
   return sessions.has(clientId);
+}
+
+/** True when a legacy entry of that raw id was erased after the verified cleanup of the old store (MVP-8166). */
+export function hasLegacyMarker(clientId: string): boolean {
+  return erasedLegacy.has(clientId);
+}
+
+/**
+ * Removes a legacy entry and records its marker in one step (MVP-8166). Only called once the old shared store is
+ * verifiably gone: the entry has no folder, so nothing else is removed. Saved like every other change.
+ */
+export function eraseLegacyEntry(clientId: string): boolean {
+  if (!sessions.has(clientId)) return false;
+  sessions.delete(clientId);
+  erasedLegacy.set(clientId, { erasedAt: Date.now() });
+  persistSessions();
+  return true;
 }
 
 /**
