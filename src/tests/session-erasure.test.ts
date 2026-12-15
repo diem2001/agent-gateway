@@ -1299,3 +1299,105 @@ describe("R1-T6: a failed save blocks the removal; suppressed saves do not", () 
     }
   });
 });
+
+describe("MVP-8166: DELETE of an old chat once the old shared store is verifiably gone", () => {
+  const legacyEntry = (lastUsed = Date.now()) => ({ sessionId: "gw", sdkSessionId: "sdk-old", systemPrompt: "", model: "m", lastUsed });
+  const stateFile = (): string => `${process.env.SESSION_PERSIST_PATH!}.legacy-store.json`;
+  const cleanupComplete = (): void => fs.writeFileSync(stateFile(), JSON.stringify({ state: "complete", verifiedAt: Date.now() }));
+
+  async function legacyRig(entries: Record<string, unknown> = { P: legacyEntry() }) {
+    fs.writeFileSync(process.env.SESSION_PERSIST_PATH!, JSON.stringify({ sessions: entries, sessionsByLabel: {} }));
+    const loaded = await rig();
+    loaded.sessions.loadSessions();
+    return loaded;
+  }
+
+  it("the first delete of a legacy entry still known to the gateway answers 200 {deleted:true} and removes the entry", async () => {
+    cleanupComplete();
+    const { app, sessions } = await legacyRig();
+    const res = await del(app, "P");
+    expect([res.status, res.body]).toEqual([200, { deleted: true }]);
+    expect(sessions.hasLegacyEntry("P")).toBe(false);
+    expect(sessions.flushSessions()).toBe(true);
+    expect(readStore().sessions.P).toBeUndefined();
+  });
+
+  it("a repeated delete answers 200 again, for any label", async () => {
+    cleanupComplete();
+    const { app } = await legacyRig();
+    expect((await del(app, "P")).status).toBe(200);
+    for (const label of ["reqlift", "diemai"]) {
+      const res = await del(app, "P", label);
+      expect([res.status, res.body]).toEqual([200, { deleted: true }]);
+    }
+  });
+
+  it("a repeated delete after a restart answers 200 again", async () => {
+    cleanupComplete();
+    const first = await legacyRig();
+    expect((await del(first.app, "P")).status).toBe(200);
+    expect(first.sessions.flushSessions()).toBe(true);
+    vi.resetModules();
+    const second = await rig();
+    second.sessions.loadSessions();
+    const res = await del(second.app, "P", "diemai");
+    expect([res.status, res.body]).toEqual([200, { deleted: true }]);
+  });
+
+  it("a legacy entry whose entry already expired answers 404", async () => {
+    cleanupComplete();
+    process.env.SESSION_IDLE_TIMEOUT_MS = "1000";
+    const { app } = await legacyRig({ P: legacyEntry(1) });
+    const res = await del(app, "P");
+    expect([res.status, res.body]).toEqual([404, { error: "Session not found" }]);
+  });
+
+  it("a post-isolation conversation owned by another label answers 404 and nothing is removed", async () => {
+    cleanupComplete();
+    const { app, sessions } = await legacyRig();
+    const dirId = conversation(sessions, A, "owned-by-a");
+    const before = snapshot(folder(dirId));
+    const res = await del(app, "owned-by-a", "diemai");
+    expect([res.status, res.body]).toEqual([404, { error: "Session not found" }]);
+    expect(snapshot(folder(dirId))).toEqual(before);
+    expect(sessions.admitSession("owned-by-a", A).kind).toBe("resume");
+  });
+
+  it.each([
+    ["absent", () => undefined],
+    ["incomplete", () => fs.writeFileSync(stateFile(), JSON.stringify({ state: "incomplete", verifiedAt: 1 }))],
+    ["invalid JSON", () => fs.writeFileSync(stateFile(), "{ nope")],
+    ["an extra key", () => fs.writeFileSync(stateFile(), JSON.stringify({ state: "complete", verifiedAt: 1, extra: true }))],
+    [
+      "a link to a complete state",
+      () => {
+        const target = path.join(tmp, "elsewhere.json");
+        fs.writeFileSync(target, JSON.stringify({ state: "complete", verifiedAt: 1 }));
+        fs.symlinkSync(target, stateFile());
+      },
+    ],
+    [
+      "unreadable",
+      () => {
+        cleanupComplete();
+        fs.chmodSync(stateFile(), 0o000);
+      },
+    ],
+  ])("cleanup state %s: 409 legacy_not_erased, the entry is kept", async (_name, arrange) => {
+    arrange();
+    const { app, sessions } = await legacyRig();
+    const res = await del(app, "P");
+    expect([res.status, res.body]).toEqual([409, { error: "legacy_not_erased" }]);
+    expect(sessions.hasLegacyEntry("P")).toBe(true);
+  });
+
+  it("the legacy marker is dropped when a label starts a conversation with that id; a later delete concerns the new one", async () => {
+    cleanupComplete();
+    const { app, sessions } = await legacyRig();
+    expect((await del(app, "P")).status).toBe(200);
+    conversation(sessions, B, "P");
+    expect((await del(app, "P", "reqlift")).status).toBe(404);
+    expect(sessions.flushSessions()).toBe(true);
+    expect((readStore() as { erasedLegacy?: Record<string, unknown> }).erasedLegacy ?? {}).toEqual({});
+  });
+});
