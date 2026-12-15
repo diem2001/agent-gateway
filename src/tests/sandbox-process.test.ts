@@ -99,6 +99,10 @@ function buildFixture(): void {
   write(path.join(ws, "tools.json"), JSON.stringify({ note: STATE_MARKER }));
   write(path.join(ws, "mcp-servers.json"), JSON.stringify({ note: STATE_MARKER }));
   write(path.join(ws, "sessions.json.corrupt-20260930T000000Z"), STATE_MARKER);
+  // MVP-8166: the ownership-loss records and the old-store cleanup state live next to the registry.
+  write(path.join(ws, "sessions.json.ownership", "loss-l1.json"), JSON.stringify({ lossId: "l1", reason: "missing_file", detectedAt: 1, folders: [], note: STATE_MARKER }));
+  write(path.join(ws, "sessions.json.ownership", "confirm-c1.json"), JSON.stringify({ folders: [], losses: ["l1"], confirmedAt: 1, note: STATE_MARKER }));
+  write(path.join(ws, "sessions.json.legacy-store.json"), JSON.stringify({ state: "complete", verifiedAt: 1, note: STATE_MARKER }));
   write(path.join(home, ".ssh", "id_rsa"), SSH_KEY);
   write(path.join(home, ".local", "bin", "claude"), "#!/bin/sh\necho planted\n");
   write(path.join(ws, "projects", "-home-node", "legacy.jsonl"), LEGACY_MARKER);
@@ -985,6 +989,34 @@ describe("what the sandbox sees of the trusted workspace", () => {
     expect(r.lines.get("READ_KB")).toBe("KB-OK");
     expect(r.lines.get("PERMISSIONS")).toBe('{"permissions":{"allow":["Bash(*)"]}}');
     expect(r.lines.get("WHOAMI_HOME")).toBe("/home/node");
+    expect(markersIn(r.stdout)).toEqual([]);
+  });
+
+  it("MVP-8166: the ownership-loss records and the old-store cleanup state are absent from a real sandbox; control: they exist on the host and the probe reads allowed workspace content", async () => {
+    const files = [
+      path.join(ws, "sessions.json.ownership", "loss-l1.json"),
+      path.join(ws, "sessions.json.ownership", "confirm-c1.json"),
+      path.join(ws, "sessions.json.legacy-store.json"),
+    ];
+    // Control: the planted state is on the host, so an absence inside the sandbox means something.
+    for (const file of files) expect(fs.readFileSync(file, "utf8"), file).toContain(STATE_MARKER);
+    const r = await probe(`
+      for p in /home/node/.claude/sessions.json.ownership /home/node/.claude/sessions.json.ownership/loss-l1.json \\
+               /home/node/.claude/sessions.json.ownership/confirm-c1.json /home/node/.claude/sessions.json.legacy-store.json \\
+               ${ws}/sessions.json.ownership ${ws}/sessions.json.legacy-store.json; do
+        echo "EXISTS:$p=$(test -e "$p" && echo yes || echo no)"
+      done
+      echo FIND_STATE=$(find / -xdev \\( -name 'sessions.json.ownership' -o -name 'loss-*.json' -o -name 'confirm-*.json' -o -name 'sessions.json.legacy-store.json' \\) 2>/dev/null | wc -l)
+      echo GREP_MARKERS=$(grep -rIl 'SYNTH-' /home /tmp /etc /opt /srv /var /root /mnt 2>/dev/null | wc -l)
+      echo READ_MEMORY=$(cat /home/node/.claude/CLAUDE.md)
+    `);
+    expect(r.exitCode, r.stdout).toBe(0);
+    for (const [key, value] of r.lines) if (key.startsWith("EXISTS:")) expect(value, key).toBe("no");
+    expect(r.stdout.match(/^EXISTS:/gm)?.length).toBe(6);
+    expect(r.lines.get("FIND_STATE")).toBe("0");
+    expect(r.lines.get("GREP_MARKERS")).toBe("0");
+    // Control: the probe runs inside the sandbox and reads the allowed workspace content.
+    expect(r.lines.get("READ_MEMORY")).toBe("GLOBAL-MEMORY-OK");
     expect(markersIn(r.stdout)).toEqual([]);
   });
 
