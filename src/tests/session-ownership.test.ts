@@ -482,3 +482,54 @@ describe("conversations per label (MVP-7679)", () => {
     expect(fs.readdirSync(dir).some((f) => f.startsWith("sessions.json.corrupt"))).toBe(true);
   });
 });
+
+describe("MVP-8166: the erasedLegacy marker (persisted additively, validated at load)", () => {
+  const LEGACY = { sessionId: "gw", systemPrompt: "", model: "m", lastUsed: Date.now() };
+
+  it("a valid marker loads and answers a delete of that id for every label; a file without it loads as before", async () => {
+    fs.writeFileSync(process.env.SESSION_PERSIST_PATH!, JSON.stringify({ sessions: {}, sessionsByLabel: {}, erasedLegacy: { P: { erasedAt: 1 } } }));
+    const m = await sessionsModule();
+    m.loadSessions();
+    expect(m.hasLegacyMarker("P")).toBe(true);
+    expect(await remove("P", A.label)).toBe("deleted");
+    expect(await remove("P", B.label)).toBe("deleted");
+    expect(m.flushSessions()).toBe(true);
+    expect(JSON.parse(fs.readFileSync(process.env.SESSION_PERSIST_PATH!, "utf8")).erasedLegacy).toEqual({ P: { erasedAt: 1 } });
+  });
+
+  it("a file that never saw a legacy erasure is written back without the key", async () => {
+    fs.writeFileSync(process.env.SESSION_PERSIST_PATH!, JSON.stringify({ sessions: { P: LEGACY }, sessionsByLabel: {} }));
+    const m = await sessionsModule();
+    m.loadSessions();
+    expect(m.flushSessions()).toBe(true);
+    expect(Object.keys(JSON.parse(fs.readFileSync(process.env.SESSION_PERSIST_PATH!, "utf8")))).not.toContain("erasedLegacy");
+  });
+
+  it.each([
+    ["an array", []],
+    ["a marker without erasedAt", { P: {} }],
+    ["a marker with an extra key", { P: { erasedAt: 1, path: "/x" } }],
+    ["a non-numeric erasedAt", { P: { erasedAt: "yesterday" } }],
+  ])("an invalid erasedLegacy (%s) sets the whole file aside like other unexpected content", async (_name, value) => {
+    fs.writeFileSync(process.env.SESSION_PERSIST_PATH!, JSON.stringify({ sessions: { P: LEGACY }, sessionsByLabel: {}, erasedLegacy: value }));
+    const m = await sessionsModule();
+    m.loadSessions();
+    expect(m.hasLegacyEntry("P")).toBe(false);
+    expect(fs.readdirSync(dir).some((n) => n.startsWith("sessions.json.corrupt-"))).toBe(true);
+  });
+
+  it("a stored marker whose id is in use again by a label is dropped at load", async () => {
+    fs.writeFileSync(
+      process.env.SESSION_PERSIST_PATH!,
+      JSON.stringify({
+        sessions: {},
+        sessionsByLabel: { reqlift: { P: { ...LEGACY, owner: { label: "reqlift", userId: null }, sandboxDirId: "0123456789abcdef01234567" } } },
+        erasedLegacy: { P: { erasedAt: 1 } },
+      }),
+    );
+    const m = await sessionsModule();
+    m.loadSessions();
+    expect(m.hasLegacyMarker("P")).toBe(false);
+    expect(await remove("P", B.label)).toBe("not_found");
+  });
+});

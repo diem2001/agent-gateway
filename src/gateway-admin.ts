@@ -9,6 +9,7 @@ import {
   readOwnershipState,
   writeConfirmRecord,
 } from "./ownership-loss.js";
+import { ARTIFACT_TYPES, type TypeListing, cleanupLegacyStore, listLegacyStore, locationOf, readCleanupState } from "./legacy-store.js";
 import { errnoCode } from "./persistence.js";
 import { protectionReason } from "./orphan-sweep.js";
 import { folderIdsOfRegistry, isPersistedData } from "./sessions.js";
@@ -208,23 +209,67 @@ function confirmOwnerless(target: AdminTarget, args: string[], out: Out): number
 /*  Entry                                                               */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/*  legacy-store cleanup / status (MVP-8166 D1-D4)                      */
+/* ------------------------------------------------------------------ */
+
+function listLines(phase: "before" | "after" | "current", listings: TypeListing[], out: Out): void {
+  for (const l of listings) {
+    if (l.error) out(`legacy_store.list phase=${phase} type=${l.type} error=${l.error}`);
+    else out(`legacy_store.list phase=${phase} type=${l.type} count=${l.artifacts.length}${l.unexpected > 0 ? ` unexpected=${l.unexpected}` : ""}`);
+  }
+}
+
+async function legacyCleanup(target: AdminTarget, args: string[], out: Out): Promise<number> {
+  if (args.some((a) => a !== "--confirm")) {
+    out("admin.usage legacy-store cleanup [--confirm]");
+    return 2;
+  }
+  for (const type of ARTIFACT_TYPES) out(`legacy_store.location type=${type} path=${locationOf(target.workspaceRoot, type)}`);
+  if (!args.includes("--confirm")) {
+    // Dry run: list only, change nothing.
+    listLines("before", listLegacyStore(target.workspaceRoot), out);
+    return 0;
+  }
+  const result = await cleanupLegacyStore(target.workspaceRoot, target.registry);
+  listLines("before", result.before, out);
+  listLines("after", result.after, out);
+  if (result.result === "complete") {
+    out("legacy_store.cleanup result=complete");
+    return 0;
+  }
+  for (const f of result.failures) out(`legacy_store.cleanup result=incomplete type=${f.type} code=${f.code}`);
+  return 3;
+}
+
+function legacyStatus(target: AdminTarget, out: Out): number {
+  out(`legacy_store.state state=${readCleanupState(target.registry)}`);
+  listLines("current", listLegacyStore(target.workspaceRoot), out);
+  return 0;
+}
+
 export const USAGE = [
   "admin.usage ownership status",
   "admin.usage ownership confirm-ownerless [--confirm] <dirId>...",
+  "admin.usage legacy-store cleanup [--confirm]",
+  "admin.usage legacy-store status",
 ];
 
 /** Runs one command; returns the exit code. */
 export async function main(argv: string[], out: Out = (line) => console.log(line)): Promise<number> {
   const [area, command, ...rest] = argv;
-  const known = area === "ownership" && (command === "status" || command === "confirm-ownerless");
-  if (!known) {
-    for (const line of USAGE) out(line);
-    return 2;
-  }
+  const known =
+    (area === "ownership" && (command === "status" || command === "confirm-ownerless")) ||
+    (area === "legacy-store" && (command === "cleanup" || command === "status"));
+  if (!known) return usage(out);
   const target = resolveTarget(process.env);
   if (!target.ok) {
     out(`admin.refused reason=${target.reason}`);
     return 2;
+  }
+  if (area === "legacy-store") {
+    if (command === "status") return rest.length === 0 ? legacyStatus(target.target, out) : usage(out);
+    return legacyCleanup(target.target, rest, out);
   }
   if (command === "status") return rest.length === 0 ? ownershipStatus(target.target, out) : usage(out);
   return confirmOwnerless(target.target, rest, out);

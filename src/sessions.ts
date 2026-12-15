@@ -73,6 +73,11 @@ interface PersistedData {
   sessionsByLabel?: Record<string, Record<string, Session>>;
   /** Erased conversations per label and client id (MVP-7402): answers the owning label's late DELETE with 200. */
   erasedByLabel?: Record<string, Record<string, ErasedMarker>>;
+  /**
+   * Erased legacy entries by raw client id (MVP-8166): written when a DELETE removed a legacy entry after the old
+   * shared store was verifiably cleaned up; answers a repeated DELETE with 200 for every label.
+   */
+  erasedLegacy?: Record<string, ErasedMarker>;
   /** Written by versions before MVP-7402 R1 only: ignored at load (the idle timeout comes from the environment) and never written. */
   settings?: unknown;
 }
@@ -87,6 +92,8 @@ const sessions = new Map<string, Session>();
 const sessionsByLabel = new Map<string, Map<string, Session>>();
 /** Erased markers per label (MVP-7402). Maps, never plain objects: a client id is caller-controlled (`__proto__`). */
 const erasedByLabel = new Map<string, Map<string, ErasedMarker>>();
+/** Erased legacy entries (MVP-8166). A Map: the raw client id is caller-controlled. */
+const erasedLegacy = new Map<string, ErasedMarker>();
 
 /** A conversation id for a log line: bounded to 128 characters and JSON-escaped, so it can never forge a line (MVP-7402). */
 export function logId(id: string): string {
@@ -186,6 +193,7 @@ export function isPersistedData(data: unknown): boolean {
       Object.values(data.sessions).every((session) => isObject(session) && typeof session.lastUsed === "number" && hasValidIsolationFields(session)));
   if (!sessionsOk) return false;
   if (!hasValidMarkers(data.erasedByLabel)) return false;
+  if (!hasValidLegacyMarkers(data.erasedLegacy)) return false;
   const byLabel = data.sessionsByLabel;
   if (byLabel === undefined || byLabel === null) return true;
   if (!isObject(byLabel)) return false;
@@ -203,6 +211,13 @@ export function isPersistedData(data: unknown): boolean {
           typeof session.sandboxDirId === "string",
       ),
   );
+}
+
+/** `erasedLegacy` (MVP-8166): absent, or client ids whose marker holds a finite `erasedAt` and nothing else. */
+function hasValidLegacyMarkers(markers: unknown): boolean {
+  if (markers === undefined || markers === null) return true;
+  if (!isObject(markers)) return false;
+  return Object.values(markers).every((marker) => isObject(marker) && Object.keys(marker).length === 1 && typeof marker.erasedAt === "number" && Number.isFinite(marker.erasedAt));
 }
 
 /** `erasedByLabel`: absent, or labels (non-empty names) of client ids whose marker holds a finite `erasedAt` and nothing else. */
@@ -246,6 +261,8 @@ const store = createPersistentStore({
     sessionsByLabel: Object.fromEntries([...sessionsByLabel].map(([label, map]) => [label, Object.fromEntries(map)])),
     // Additive: absent until the first erasure, so a file that never saw one is written back unchanged.
     ...(erasedByLabel.size > 0 ? { erasedByLabel: Object.fromEntries([...erasedByLabel].map(([label, map]) => [label, Object.fromEntries(map)])) } : {}),
+    // Additive (MVP-8166): absent until the first legacy erasure.
+    ...(erasedLegacy.size > 0 ? { erasedLegacy: Object.fromEntries(erasedLegacy) } : {}),
   }),
   isValid: isPersistedData,
 });
@@ -435,6 +452,11 @@ function restoreSessions(data: PersistedData): void {
       markerMap(label, true)!.set(id, { erasedAt: marker.erasedAt });
     }
   }
+  // Legacy markers (MVP-8166); an id in use again by any label or as a legacy entry is not an erased one.
+  for (const [id, marker] of Object.entries(data.erasedLegacy || {})) {
+    if (sessions.has(id) || [...sessionsByLabel.values()].some((map) => map.has(id))) continue;
+    erasedLegacy.set(id, { erasedAt: marker.erasedAt });
+  }
 
   log("sessions", `Restored ${getSessionCount()} session(s) from disk`);
 }
@@ -536,6 +558,7 @@ export function getSession(
     // The id is in use again: a later DELETE concerns this new conversation, not the erased one.
     markerMap(caller.label, false)?.delete(sessionId);
   } else sessions.set(sessionId, entry);
+  erasedLegacy.delete(sessionId);
   persistSessions();
 
   log("sessions", `Created session ${logId(sessionId)}`);
@@ -623,6 +646,23 @@ export function hasErasedMarker(label: string, clientId: string): boolean {
 /** True when an ownerless legacy entry (from before the isolation update) exists under that raw id. */
 export function hasLegacyEntry(clientId: string): boolean {
   return sessions.has(clientId);
+}
+
+/** True when a legacy entry of that raw id was erased after the verified cleanup of the old store (MVP-8166). */
+export function hasLegacyMarker(clientId: string): boolean {
+  return erasedLegacy.has(clientId);
+}
+
+/**
+ * Removes a legacy entry and records its marker in one step (MVP-8166). Only called once the old shared store is
+ * verifiably gone: the entry has no folder, so nothing else is removed. Saved like every other change.
+ */
+export function eraseLegacyEntry(clientId: string): boolean {
+  if (!sessions.has(clientId)) return false;
+  sessions.delete(clientId);
+  erasedLegacy.set(clientId, { erasedAt: Date.now() });
+  persistSessions();
+  return true;
 }
 
 /**

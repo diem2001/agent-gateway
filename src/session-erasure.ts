@@ -3,15 +3,18 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Request, Response } from "express";
 import { log, logAlways } from "./logging.js";
+import { readCleanupState } from "./legacy-store.js";
 import { runOrphanSweep } from "./orphan-sweep.js";
 import { loadIsolationConfig, onConversationRunReleased, tryLockConversation } from "./sandbox.js";
 import {
   SANDBOX_DIR_ID,
   completeErasure,
+  eraseLegacyEntry,
   expireIdleSessions,
   folderSharedWithOther,
   hasErasedMarker,
   hasLegacyEntry,
+  hasLegacyMarker,
   logId,
   markErasePending,
   ownedConversation,
@@ -20,6 +23,7 @@ import {
   pendingConversations,
   saveTombstones,
   sessionSavesSuppressed,
+  sessionsRegistryPath,
   tombstonesAreUnsaved,
 } from "./sessions.js";
 
@@ -90,7 +94,7 @@ function trustedDirectory(stat: fs.Stats | null): stat is fs.Stats {
  * The mount table is the gateway's own; the agent cannot create mounts on the host, so this only catches an
  * operator's bind mount, before any tool touches the tree.
  */
-function mountBelow(dir: string): boolean {
+export function mountBelow(dir: string): boolean {
   let table: string;
   try {
     table = fs.readFileSync("/proc/self/mountinfo", "utf8");
@@ -111,6 +115,19 @@ function run(file: string, args: string[]): Promise<boolean> {
     // No shell, no inherited environment: the child gets nothing of the gateway's credentials.
     execFile(file, args, { env: { LC_ALL: "C" }, maxBuffer: 1024 * 1024, windowsHide: true }, (error) => resolve(error === null));
   });
+}
+
+/**
+ * Removes one entry (file or directory tree) with the system tools, as the conversation erase does: `chmod -R u+rwx`
+ * (links are not followed), then `rm -rf --one-file-system`. The caller has checked type, owner and mount boundary.
+ * Reports whether the entry is gone (MVP-8166 reuses it for the old shared store).
+ */
+export async function removeEntryWithSystemTools(entry: string): Promise<ErasureResult> {
+  if (!toolUsable(CHMOD) || !toolUsable(RM)) return { ok: false, code: "tool_missing" };
+  await run(CHMOD, ["-R", "u+rwx", "--", entry]);
+  const removed = await run(RM, ["-rf", "--one-file-system", "--", entry]);
+  if (lstatOrNull(entry)) return { ok: false, code: removed ? "incomplete" : "rm_failed" };
+  return { ok: true };
 }
 
 /**
@@ -262,8 +279,12 @@ function withinBound(attempt: Promise<boolean>): Promise<boolean> {
 
 /**
  * The decision of a DELETE, in this order: the caller's own conversation (erased or pending), else the caller's own
- * erased marker (answered 200 again), else an ownerless legacy entry (409, nothing touched), else not found. The id
+ * erased marker (answered 200 again), else an ownerless legacy entry, else a legacy marker, else not found. The id
  * is only ever a key into the caller's own maps; it never reaches the file system.
+ *
+ * A legacy entry (from before the isolation update) answers 409 `legacy_not_erased` and is kept until the old shared
+ * store is verifiably gone (MVP-8166: the recorded cleanup state is `complete`); then the entry is removed, a legacy
+ * marker recorded and the answer is 200, also for every repeat (any label: legacy entries are visible to all).
  */
 export async function deleteConversation(clientId: string, label: string | undefined): Promise<DeleteOutcome> {
   if (label !== undefined) {
@@ -277,7 +298,13 @@ export async function deleteConversation(clientId: string, label: string | undef
     }
     if (hasErasedMarker(label, clientId)) return "deleted";
   }
-  return hasLegacyEntry(clientId) ? "legacy" : "not_found";
+  if (hasLegacyEntry(clientId)) {
+    if (readCleanupState(sessionsRegistryPath()) !== "complete") return "legacy";
+    eraseLegacyEntry(clientId);
+    log("sessions", `sessions.erasure.legacy_done id=${logId(clientId)}`);
+    return "deleted";
+  }
+  return hasLegacyMarker(clientId) ? "deleted" : "not_found";
 }
 
 export async function deleteSessionRoute(req: Request, res: Response): Promise<void> {
