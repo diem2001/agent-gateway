@@ -552,7 +552,12 @@ describe.skipIf(IS_ROOT)(`A stop whose final save fails for one area exits with 
       const newConversation = area === "sessions" && condition === "suppressed";
       const scripted = newConversation ? await api() : null;
       const gateway = await startGateway(fx, scripted ? { ANTHROPIC_BASE_URL: scripted.baseUrl, ANTHROPIC_API_KEY: "sk-ant-fake-7616" } : {});
-      if (condition === "suppressed") {
+      if (condition === "suppressed" && area === "sessions") {
+        // MVP-8166 D6: the sessions area cannot record the loss in a read-only directory, so it never tries the move
+        // aside and holds every save instead of suppressing them.
+        expect(gateway.output()).toMatch(/sessions\.ownership_loss unrecorded reason=invalid_json folders=\d+ code=record_write_failed saves=held/);
+        expect(errorLines(gateway.output())).toEqual([]);
+      } else if (condition === "suppressed") {
         expect(errorLines(gateway.output())[0]).toContain(`area=${area} problem=unreadable-not-preserved`);
       }
 

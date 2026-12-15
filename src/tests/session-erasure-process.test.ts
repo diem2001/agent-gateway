@@ -258,6 +258,20 @@ function handFolder(dirs: SpawnedGateway["dirs"], dirId: string, marker: string)
   fs.writeFileSync(path.join(dir, "work", "note.txt"), `${marker} work file\n`);
 }
 
+/**
+ * A folder no entry references that the gateway must leave alone: since MVP-8166 an unreferenced folder is removed by
+ * the orphan sweep unless an unconfirmed ownership-loss record lists it, so the canary is listed in one. An erase of
+ * another conversation must still never touch it.
+ */
+function protectedOrphan(dirs: SpawnedGateway["dirs"], dirId: string): void {
+  handFolder(dirs, dirId, "SYNTH-ORPHAN");
+  const records = path.join(dirs.persist, "sessions.json.ownership");
+  fs.mkdirSync(records, { recursive: true, mode: 0o700 });
+  fs.chmodSync(records, 0o700);
+  const lossId = `canary-${dirId}`;
+  fs.writeFileSync(path.join(records, `loss-${lossId}.json`), JSON.stringify({ lossId, reason: "missing_file", detectedAt: 1, folders: [dirId] }));
+}
+
 const ownedEntry = (label: string, dirId: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
   sessionId: "gw-session",
   sdkSessionId: "sdk-session",
@@ -283,7 +297,7 @@ function seedStore(
     (byLabel[o.label] ??= {})[o.id] = ownedEntry(o.label, o.dirId, o.extra);
     handFolder(dirs, o.dirId, `SYNTH-CONTENT-${o.id}`);
   }
-  for (const dirId of options.orphans ?? []) handFolder(dirs, dirId, "SYNTH-ORPHAN");
+  for (const dirId of options.orphans ?? []) protectedOrphan(dirs, dirId);
   fs.writeFileSync(path.join(dirs.persist, "sessions.json"), JSON.stringify({ sessions: options.legacy ?? {}, sessionsByLabel: byLabel, settings: { sessionIdleTimeoutMs: 0, ...options.settings } }));  // the saved key is ignored by the gateway (MVP-7402 R1); old files carry it
 }
 
@@ -306,7 +320,7 @@ describe("the operator outcome: a deleted conversation is erased from the gatewa
     // Another label's conversation and an orphan folder must survive every erase below.
     const neighbour = await queryAs(g.port, KEY_BETA, { queryId: "q-n", sessionId: "other-1", prompt: "PROBE-NEIGHBOUR" });
     expect(neighbour.events.at(-1)?.type, JSON.stringify(neighbour.events.at(-1))).toBe("done");
-    handFolder(g.dirs, DIR_O, "SYNTH-ORPHAN");
+    protectedOrphan(g.dirs, DIR_O);
 
     const dirId = await dirIdOf(g, "alpha", "erase-1");
     const neighbourDir = await dirIdOf(g, "beta", "other-1");
@@ -391,7 +405,7 @@ describe("the operator outcome: a deleted conversation is erased from the gatewa
     const res = await queryAs(g.port, KEY_ALPHA, { queryId: "q-1", sessionId: "plant-1", prompt: "PROBE-PLANT" });
     expect(res.events.at(-1)?.type, `${JSON.stringify(res.events.at(-1))}\n${tail(g)}`).toBe("done");
     // The orphan folder is written after the first run: the gateway creates its storage root itself.
-    handFolder(g.dirs, DIR_O, "SYNTH-ORPHAN");
+    protectedOrphan(g.dirs, DIR_O);
     const toolResult = r.api.requests.filter((q) => !q.warmup && q.toolResults.length > 0).at(-1)?.toolResults.map((t) => t.text).join("\n") ?? "";
     expect(toolResult).toContain("PLANTED");
     const dirId = await dirIdOf(g, "alpha", "plant-1");

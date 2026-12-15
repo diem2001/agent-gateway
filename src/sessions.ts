@@ -177,7 +177,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
  * timeout, because the expiry check and GET /v1/sessions read it. A missing
  * `sessions` or `settings` key and a non-numeric timeout load as before.
  */
-function isPersistedData(data: unknown): boolean {
+export function isPersistedData(data: unknown): boolean {
   if (!isObject(data)) return false;
   const sessionsOk =
     data.sessions === undefined ||
@@ -359,12 +359,35 @@ function handleFirstActivation(): void {
   logAlways("sessions", `sessions.ownership_loss unrecorded reason=preexisting_set_aside folders=${unreferenced?.length ?? "unknown"} code=${listing.ok ? "record_write_failed" : listing.code} saves=held`);
 }
 
+/**
+ * The folder names a registry file references (for the read-only operator tool, which never loads the registry into
+ * this module). The data must have passed `isPersistedData`.
+ */
+export function folderIdsOfRegistry(data: unknown): Set<string> {
+  const parsed = data as PersistedData;
+  const entries = [...Object.values(parsed.sessions ?? {}), ...Object.values(parsed.sessionsByLabel ?? {}).flatMap((map) => Object.values(map))];
+  return new Set(entries.flatMap((entry) => (typeof entry.sandboxDirId === "string" ? [entry.sandboxDirId] : [])));
+}
+
 /** Every folder name an entry references (live entries and tombstones, any label, legacy included). */
 export function referencedFolders(): Set<string> {
   return new Set(allSessions().flatMap((entry) => (entry.sandboxDirId ? [entry.sandboxDirId] : [])));
 }
 
+/** The registry file (`SESSION_PERSIST_PATH`); the ownership records live next to it. */
+export function sessionsRegistryPath(): string {
+  return PERSIST_PATH;
+}
+
+let registryLoaded = false;
+
+/** True once `loadSessions` ran in this process: the orphan sweep never decides on maps that were never loaded. */
+export function sessionsRegistryLoaded(): boolean {
+  return registryLoaded;
+}
+
 export function loadSessions(): void {
+  registryLoaded = true;
   pendingLoss = null;
   store.setSaveHold(null);
   const result = store.loadWithOutcome();

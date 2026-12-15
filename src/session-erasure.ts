@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Request, Response } from "express";
 import { log, logAlways } from "./logging.js";
+import { runOrphanSweep } from "./orphan-sweep.js";
 import { loadIsolationConfig, onConversationRunReleased, tryLockConversation } from "./sandbox.js";
 import {
   SANDBOX_DIR_ID,
@@ -326,11 +327,14 @@ export function loadErasureRetryMs(env: NodeJS.ProcessEnv = process.env): number
 }
 
 let sweeping: Promise<void> | null = null;
+/** The first sweep of the process is the startup sweep (its orphan lines print at every log level, MVP-8166). */
+let startupSweepDone = false;
 
 /**
  * One sweep: take the idle conversations (when an idle timeout is set), then try every tombstone once, one after the
  * other; an attempt saves an unsaved tombstone first, and after one failed save the rest of the sweep skips its attempts. A sweep that finds the previous one still running does
- * nothing, so sweeps never overlap and a slow removal never queues work up.
+ * nothing, so sweeps never overlap and a slow removal never queues work up. Then the orphan sweep (MVP-8166) runs in
+ * the same serial slot.
  */
 export function runErasureSweep(): Promise<void> {
   if (sweeping) return Promise.resolve();
@@ -343,6 +347,13 @@ export function runErasureSweep(): Promise<void> {
       } catch {
         // An attempt reports its own failures; the next sweep tries again.
       }
+    }
+    const startup = !startupSweepDone;
+    startupSweepDone = true;
+    try {
+      await runOrphanSweep({ startup });
+    } catch {
+      // The orphan sweep reports its own failures; the next sweep tries again.
     }
   })().finally(() => {
     sweeping = null;
