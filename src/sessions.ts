@@ -1,6 +1,15 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { log, logAlways } from "./logging.js";
-import { createPersistentStore } from "./persistence.js";
+import {
+  type LossReason,
+  type LossRecord,
+  ensureOwnershipDir,
+  hasPreservedCopy,
+  listConversationFolders,
+  readOwnershipState,
+  writeLossRecord,
+} from "./ownership-loss.js";
+import { createPersistentStore, type LoadResult } from "./persistence.js";
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                               */
@@ -245,9 +254,129 @@ const store = createPersistentStore({
 /*  Persistence                                                         */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/*  Ownership loss (MVP-8166, decisions D5 and D6)                      */
+/* ------------------------------------------------------------------ */
+
+interface PendingLoss {
+  reason: LossReason;
+  detectedAt: number;
+  /** The folders captured at detection; null when the listing itself failed (listed again at the next retry). */
+  folders: string[] | null;
+  /** The load result, so the bad file is set aside only after the record is on disk. */
+  result: LoadResult;
+}
+
+/** A detected loss whose record is not on disk yet. While it exists every sessions save is held. */
+let pendingLoss: PendingLoss | null = null;
+
+/** The reason of a loss whose record could not be written yet, or null. The orphan sweep removes nothing while set. */
+export function pendingOwnershipLoss(): LossReason | null {
+  return pendingLoss?.reason ?? null;
+}
+
+/**
+ * Writes the record of the pending loss with the reason and folders captured at detection; on success the bad file is
+ * set aside (D6 order: record, then set-aside, then save). False while it still cannot be written.
+ */
+function recordPendingLoss(): boolean {
+  const loss = pendingLoss;
+  if (!loss) return true;
+  if (loss.folders === null) {
+    const listing = listConversationFolders();
+    if (!listing.ok) return false;
+    // A loss under the old code covers only what the loaded registry does not reference.
+    const referenced = loss.reason === "preexisting_set_aside" ? referencedFolders() : new Set<string>();
+    loss.folders = listing.folders.filter((id) => !referenced.has(id));
+  }
+  let record: LossRecord;
+  try {
+    record = writeLossRecord(PERSIST_PATH, loss.reason, loss.detectedAt, loss.folders);
+  } catch {
+    return false;
+  }
+  pendingLoss = null;
+  logAlways("sessions", `sessions.ownership_loss recorded reason=${record.reason} folders=${record.folders.length} loss=${record.lossId}`);
+  store.setAsideNow(loss.result);
+  return true;
+}
+
+/**
+ * Retries the record of a pending loss outside a save (the orphan sweep calls this on every sweep). When it succeeds
+ * the hold ends and the registry is saved at once. True when no loss is pending afterwards.
+ */
+export function retryOwnershipLoss(): boolean {
+  if (!pendingLoss) return true;
+  if (!recordPendingLoss()) return false;
+  store.setSaveHold(null);
+  store.flush();
+  return true;
+}
+
+/**
+ * The registry gave no usable data (or none at all while folders exist): record the folders present now, then set
+ * the bad file aside and save at once. If the listing or the write fails, the bad file stays in place (or stays
+ * missing), every save is held and retried, and every later startup detects the same loss again.
+ */
+function handleLostRegistry(result: LoadResult): void {
+  const listing = listConversationFolders();
+  // A fresh install: no registry and no folders.
+  if (result.outcome === "missing_file" && listing.ok && listing.folders.length === 0) return;
+  const reason = result.outcome as LossReason;
+  pendingLoss = { reason, detectedAt: Date.now(), folders: listing.ok ? listing.folders : null, result };
+  if (listing.ok && recordPendingLoss()) {
+    store.flush();
+    return;
+  }
+  store.setSaveHold({ retry: recordPendingLoss });
+  const count = listing.ok ? String(listing.folders.length) : "unknown";
+  const code = listing.ok ? "record_write_failed" : listing.code;
+  logAlways("sessions", `sessions.ownership_loss unrecorded reason=${reason} folders=${count} code=${code} saves=held`);
+}
+
+/**
+ * First activation (D6): no record directory yet, but a `.corrupt-*` copy shows the registry was lost under the
+ * code before MVP-8166. Every folder the loaded registry does not reference is recorded as `preexisting_set_aside`.
+ * The directory is created either way, so this runs once.
+ */
+function handleFirstActivation(): void {
+  const state = readOwnershipState(PERSIST_PATH);
+  if (!state.ok || state.exists || !hasPreservedCopy(PERSIST_PATH)) return;
+  const listing = listConversationFolders();
+  const referenced = referencedFolders();
+  const unreferenced = listing.ok ? listing.folders.filter((id) => !referenced.has(id)) : null;
+  if (unreferenced !== null && unreferenced.length === 0) {
+    try {
+      ensureOwnershipDir(PERSIST_PATH);
+    } catch {
+      // Tried again at the next start.
+    }
+    return;
+  }
+  pendingLoss = { reason: "preexisting_set_aside", detectedAt: Date.now(), folders: unreferenced, result: { data: undefined, outcome: "ok" } };
+  if (unreferenced !== null && recordPendingLoss()) return;
+  store.setSaveHold({ retry: recordPendingLoss });
+  logAlways("sessions", `sessions.ownership_loss unrecorded reason=preexisting_set_aside folders=${unreferenced?.length ?? "unknown"} code=${listing.ok ? "record_write_failed" : listing.code} saves=held`);
+}
+
+/** Every folder name an entry references (live entries and tombstones, any label, legacy included). */
+export function referencedFolders(): Set<string> {
+  return new Set(allSessions().flatMap((entry) => (entry.sandboxDirId ? [entry.sandboxDirId] : [])));
+}
+
 export function loadSessions(): void {
-  const data = store.load() as PersistedData | undefined;
-  if (!data) return;
+  pendingLoss = null;
+  store.setSaveHold(null);
+  const result = store.loadWithOutcome();
+  if (result.outcome !== "ok") {
+    handleLostRegistry(result);
+    return;
+  }
+  restoreSessions(result.data as PersistedData);
+  handleFirstActivation();
+}
+
+function restoreSessions(data: PersistedData): void {
   const now = Date.now();
 
   // A timeout saved by an earlier version is ignored: only the environment sets it. The next save drops the key.
