@@ -625,7 +625,11 @@ describe("A file with an entry that cannot be restored is kept aside and the gat
     const copies = corruptCopies(fx, area);
     expect(copies).toHaveLength(1);
     expect(fs.readFileSync(copies[0]).equals(originalBytes)).toBe(true);
-    expect(fs.existsSync(file)).toBe(false);
+    if (area === "sessions") {
+      // MVP-8166 D6: the loss is recorded, the file set aside, and an empty registry saved at once.
+      expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual({ sessions: {}, sessionsByLabel: {} });
+      expect(fs.readdirSync(`${file}.ownership`).filter((n) => n.startsWith("loss-"))).toHaveLength(1);
+    } else expect(fs.existsSync(file)).toBe(false);
 
     const lines = errorLines(gateway.output());
     expect(lines).toEqual([
